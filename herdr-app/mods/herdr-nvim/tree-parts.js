@@ -3,6 +3,7 @@
 // over (KeyboardHandover).
 
 import { focused } from "herdr";
+import { dirname, inside } from "./path.js";
 
 // After the app hands the tree the keyboard (`"focus"`), how long the tree
 // makes sure it holds it: checks every ARRIVAL_STEP_MS, at most ARRIVAL_STEPS.
@@ -84,4 +85,16 @@ export class KeyboardHandover {
       if (this.arrival === arrival) this.arrival = null;
     });
   }
+}
+
+// Whether the watch shows nvim's `file` again: a new file, or one the root no
+// longer holds (the root moved since, e.g. to nvim's cwd).
+export function revealAgain(file, seen, root) {
+  return Boolean(file) && (file !== seen || !inside(file, root ?? ""));
+}
+
+// The root that shows `file`, nvim's file outside the tree's root: the tab's
+// folder if it holds the file, else the file's repo (`top`), else its folder.
+export function followRoot(file, tabRoot, top) {
+  return inside(file, tabRoot) ? tabRoot : top ?? dirname(file);
 }

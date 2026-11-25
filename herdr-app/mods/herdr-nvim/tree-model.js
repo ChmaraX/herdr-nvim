@@ -33,6 +33,7 @@ export class TreeModel {
 
   reset(root) {
     this.version = (this.version ?? 0) + 1;
+    this.resets = (this.resets ?? 0) + 1; // an expandTo from before stops
     this.root = root;
     this.marksAt = 0;
     this.entries = new Map(); // folder -> [{name, dir, hidden, ignored}]
@@ -45,10 +46,11 @@ export class TreeModel {
   // The latest listing of a folder wins, whichever finishes first; one that
   // changed nothing changes no rows. Returns whether it changed any.
   async load(folder) {
-    const root = this.root, seq = (this.loads.get(folder) ?? 0) + 1;
+    const resets = this.resets, seq = (this.loads.get(folder) ?? 0) + 1;
     this.loads.set(folder, seq);
     const entries = await listFolder(folder);
-    if (this.root !== root || this.loads.get(folder) !== seq) return false;
+    // A reset since (even back to the same root) makes this listing stale.
+    if (this.resets !== resets || this.loads.get(folder) !== seq) return false;
     const same = (e, f) => e.name === f.name && e.dir === f.dir && e.hidden === f.hidden && e.ignored === f.ignored;
     const was = this.entries.get(folder);
     if (was && was.length === entries.length && was.every((e, i) => same(e, entries[i]))) return false;
@@ -63,10 +65,10 @@ export class TreeModel {
   }
 
   async refreshMarks() {
-    const root = this.root;
+    const root = this.root, resets = this.resets;
     this.marksAt = Date.now();
     const marks = await gitMarks(root);
-    if (this.root === root) this.marks = marks;
+    if (this.resets === resets) this.marks = marks;
   }
 
   // After a watch batch (absolute paths; one that holds the root means
@@ -155,9 +157,12 @@ export class TreeModel {
   // hidden or ignored entries if one on the way is: its row's path, named as
   // the listings name it (on Windows a path may differ from them in case),
   // or null if it can't be shown.
-  async expandTo(abs) {
+  // A reset while it waits for a listing ends it, before it opens or shows
+  // anything in the new root's tree; so does `stop()` (its caller gave up).
+  async expandTo(abs, stop = () => false) {
     const rel = this.root && relative(abs, this.root);
     if (!rel) return null;
+    const resets = this.resets;
     let folder = this.root, entry = null;
     for (const part of rel.split("/")) {
       if (entry) {
@@ -168,6 +173,7 @@ export class TreeModel {
         }
       }
       if (!this.entries.has(folder)) await this.load(folder).catch(() => {});
+      if (this.resets !== resets || stop()) return null;
       entry = this.entries.get(folder)?.find((e) => same(e.name, part)) ?? { name: part, hidden: part.startsWith(".") };
       if (entry.hidden) this.showHidden = true;
       if (entry.ignored) this.showIgnored = true;

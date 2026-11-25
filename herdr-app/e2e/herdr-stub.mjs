@@ -15,6 +15,10 @@ export const app = {
   userHome: "/Users/me",
   // exec(cmd, args, opts) -> {code, stdout, stderr}; a check replaces it.
   exec: async () => ({ code: 1, stdout: "", stderr: "no exec in this check" }),
+  // readTextFile(path) and watchFolder(dir) -> changed paths; a check
+  // replaces them (by default: no files, and no change ever comes).
+  readTextFile: async () => { throw new Error("no files in this check"); },
+  watchFolder: () => new Promise(() => {}),
 };
 
 export const exec = (...a) => app.exec(...a);
@@ -34,8 +38,8 @@ export const notify = () => {};
 export const nextCommand = () => new Promise(() => {});
 export const appHome = () => app.home;
 export const home = () => app.userHome;
-export const readTextFile = async () => { throw new Error("no files in this check"); };
-export const watchFolder = () => new Promise(() => {});
+export const readTextFile = (...a) => app.readTextFile(...a);
+export const watchFolder = (...a) => app.watchFolder(...a);
 export const window = () => ({ platform: app.platform });
 export const hc = async () => ({ code: 1, stdout: "", stderr: "" });
 export const openOverlay = (spec) => app.overlays.push(spec);
@@ -47,3 +51,13 @@ export const div = () => ({});
 export const svg = () => ({});
 export const h_flex = () => ({});
 export const v_flex = () => ({});
+// What the tree view (tree-view.js) and the files it imports name; a check
+// builds a Tree but never draws it.
+export const TextView = {};
+export const image = () => ({});
+export const settings = {};
+export const Input = {};
+export const InputState = {};
+export const Scrollbar = {};
+export const VirtualListScrollHandle = { new: () => ({}) };
+export const v_virtual_list = () => ({});

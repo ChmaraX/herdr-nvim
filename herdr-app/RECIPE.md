@@ -95,6 +95,14 @@ and keeps the Neovim it downloaded (it says where).
   right, or from `cmd-shift-e`, which also selects nvim's file. A file opened
   from it shows in the tab's nvim, which takes the keyboard. It refreshes
   when files change (a folder watch); git marks at most every 2 s.
+- **nvim's file outside the tree's root** (opened from the picker, a link or
+  `:e`) moves the tree to the tab's folder if that holds the file, else the
+  file's repo, else its folder, and selects the file; the header's crumbs
+  lead back to the tab's folder. nvim's working folder and the tab's folder
+  (what file operations ask about) don't change. A root the person picks
+  (`.`, ⌫, a crumb) stays for that tab, across tab switches, while nvim keeps
+  the same file and the tab keeps its folder; the next file nvim opens
+  outside it moves the tree again.
 - **The tree key** (`<leader>e` by default) works like LazyVim's explorer:
   in nvim it shows the tree on nvim's file, or hides it with nvim kept open;
   in the tree it hides the tree and goes back to nvim. A key that opens

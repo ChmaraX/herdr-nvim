@@ -21,8 +21,8 @@ import { goToTree, nvimPanes, panelState } from "./panel.js";
 // with LazyVim's leader.
 const TREE_KEY = ["space", "e"];
 import { GIT_EVERY_MS, TreeModel } from "./tree-model.js";
-import { markOf } from "./tree.js";
-import { KeyboardHandover, TabRoots } from "./tree-parts.js";
+import { markOf, topOf } from "./tree.js";
+import { KeyboardHandover, TabRoots, followRoot, revealAgain } from "./tree-parts.js";
 
 const HINT = "? keys";
 
@@ -50,6 +50,7 @@ export class Tree {
     this.picked = new Set(); // Tab-selected paths
     this.filter = null; // {query, results, seq}
     this.roots = new TabRoots();
+    this.choices = new Map(); // tab -> {file, tabRoot}: a root the person picked (chooseRoot)
     this.handover = new KeyboardHandover(this.handle, () => this.nvimFocusStamp());
     this.revealed = shared("herdr-nvim.reveal")?.n ?? 0;
     cx.spawn(async (cx) => {
@@ -86,8 +87,12 @@ export class Tree {
     this.place = next;
     if (!moved) return;
     // Until the new tab's state file is known, none is read (the old tab's
-    // would put its file and folder in this one).
+    // would put its file and folder in this one). The old tab's watch and
+    // every reveal in flight end here (a tab id alone can't tell A from A
+    // after a trip to B), whatever they are waiting for.
     this.watching = null;
+    this.currentGen = (this.currentGen ?? 0) + 1;
+    const life = (this.life = (this.life ?? 0) + 1);
     if (next.machine || !next.cwd) {
       this.rootTab = next.tab;
       this.tabRoot = null;
@@ -96,7 +101,7 @@ export class Tree {
     this.rootTab = next.tab;
     cx.spawn(async (cx) => {
       const now = await current(next);
-      if (this.place?.tab !== next.tab) return;
+      if (this.place?.tab !== next.tab || this.life !== life) return;
       this.adopt(next.tab, now.tab_root ?? next.cwd, cx);
       this.watchCurrent(next, cx, now);
     });
@@ -116,11 +121,30 @@ export class Tree {
   close() {
     this.rootGen = (this.rootGen ?? 0) + 1;
     this.currentGen = (this.currentGen ?? 0) + 1;
+    this.life = (this.life ?? 0) + 1;
   }
 
   // The tab, with its folder as the tree knows it: what operations get.
   where() {
     return { space: this.place?.space, tab: this.place?.tab, cwd: this.tabRoot ?? this.model.root };
+  }
+
+  // A root the person picked (`.`, ⌫, ~, a crumb): it stays, for this tab,
+  // while nvim keeps the same file and the tab keeps its folder, even with the
+  // file outside it (`rootPicked`). A reveal still on its way gives way to it.
+  chooseRoot(root, cx) {
+    if (this.rootTab) this.choices.set(this.rootTab, { file: this.nvimFile ?? null, tabRoot: this.tabRoot });
+    this.revealSeq = (this.revealSeq ?? 0) + 1;
+    this.setRoot(root, cx);
+  }
+
+  // Whether the person picked this tab's root for nvim's `file`. A pick for
+  // another file or another tab folder is dropped, so it can't come back.
+  rootPicked(tab, file) {
+    const c = this.choices.get(tab);
+    if (c && c.file === file && same(c.tabRoot, this.tabRoot)) return true;
+    this.choices.delete(tab);
+    return false;
   }
 
   // Shows `root` and watches it. Each root gets one watch loop, ended by the
@@ -193,21 +217,36 @@ export class Tree {
       this.watching = watch;
       this.watchingTab = where.tab;
       this.readTreeKey();
-      if (file) await this.reveal(file, cx);
+      this.nvimFile = file ?? null;
+      // A picked root only keeps the tree from moving away: a file it holds
+      // is still shown (and its folders opened) when the tab comes back.
+      const picked = this.rootPicked(where.tab, file);
+      if (file && (!picked || inside(file, this.model.root ?? ""))) await this.reveal(file, cx);
       if (!watch) return;
       // The folder holds every tab's file: only this tab's wakes the tree
       // (a batch naming the folder itself may be anything), and it redraws
       // only for a new file or a new FocusGained.
       let seen = await this.nvimState();
+      if (this.currentGen !== gen) return;
+      // Newer than what herdr-nvim answered, if nvim moved on meanwhile; a
+      // pick for the older file goes (rootPicked drops a mismatch).
+      if (seen.file) {
+        this.nvimFile = seen.file;
+        this.rootPicked(where.tab, seen.file);
+      }
       while (this.currentGen === gen) {
         const changed = await changesIn(dirname(watch));
         if (this.currentGen !== gen) return;
         // Its own file, or the temp file nvim renames over it.
         if (changed.length && !changed.some((p) => key(p).startsWith(key(watch)) || same(p, dirname(watch)))) continue;
         const now = await this.nvimState();
-        if (now.file && now.file !== seen.file) await this.reveal(now.file, cx);
-        // nvim took the keyboard, maybe: draw the focus again (a file
-        // outside the root reveals nothing, so this is its own check).
+        if (this.currentGen !== gen) return;
+        // A new file, or nvim's file no longer under the root shown (the
+        // root moved since, not by the person's choice): show it.
+        this.nvimFile = now.file ?? null;
+        if (!this.rootPicked(where.tab, now.file) && revealAgain(now.file, seen.file, this.model.root)) await this.reveal(now.file, cx);
+        // nvim took the keyboard, maybe: draw the focus again (a reveal
+        // draws only when it selects a file, so this is its own check).
         if (now.focus !== seen.focus) cx.notify();
         seen = now;
       }
@@ -235,12 +274,13 @@ export class Tree {
   // the first row.
   async revealCurrent(cx, arriving = false) {
     if (!this.place?.cwd) return;
-    const seq = (this.revealSeq = (this.revealSeq ?? 0) + 1);
+    const seq = (this.revealSeq = (this.revealSeq ?? 0) + 1), tab = this.rootTab, life = this.life;
     // Once the tree watches the tab's state file, it holds both (real paths,
     // app.lua `write_state`): no process. Before, herdr-nvim answers.
     const state = this.watching && this.watchingTab === this.place.tab ? await this.nvimState() : null;
     const { file, tab_root } = state?.cwd ? { file: state.file ?? null, tab_root: state.cwd } : await current(this.place);
-    if (seq !== this.revealSeq) return;
+    // Another tab, or the view closed, while it read: not this tree's answer.
+    if (seq !== this.revealSeq || this.rootTab !== tab || this.life !== life) return;
     if (tab_root && !same(tab_root, this.tabRoot)) this.adopt(this.rootTab, tab_root, cx);
     if (file && inside(file, this.model.root ?? "")) await this.reveal(file, cx);
     else if (arriving) {
@@ -254,11 +294,28 @@ export class Tree {
   // with `reload`); if it isn't listed yet (just created), render selects it
   // once it is. The latest reveal wins, whichever finishes first.
   async reveal(path, cx, reload = false) {
-    if (!path || !inside(path, this.model.root ?? "")) return;
+    if (!path) return;
     const seq = (this.revealSeq = (this.revealSeq ?? 0) + 1);
+    // Still this reveal's tree: no newer reveal, the same tab, the view open.
+    const tab = this.rootTab, life = this.life;
+    const ours = () => seq === this.revealSeq && this.rootTab === tab && this.life === life;
+    if (!inside(path, this.model.root ?? "")) {
+      // nvim's file is outside the folder shown: show the tab's folder if it
+      // holds the file, else the file's repo, else its folder. The crumbs
+      // lead back to the tab's folder.
+      const tabRoot = this.tabRoot, gen = this.rootGen;
+      if (!tabRoot) return;
+      const top = inside(path, tabRoot) ? null : await topOf(dirname(path));
+      // Another tab, another root or the view gone while git answered: this
+      // file is no longer the tree's to show.
+      if (!ours() || this.rootGen !== gen || !same(this.tabRoot, tabRoot)) return;
+      this.setRoot(followRoot(path, tabRoot, top), cx);
+    }
     if (reload) await this.model.reload().catch(() => {});
-    const row = await this.model.expandTo(path);
-    if (seq !== this.revealSeq || !row) return;
+    // expandTo checks `ours` after each listing it waits for; this last check
+    // covers the step from its answer to the selection.
+    const row = await this.model.expandTo(path, () => !ours());
+    if (!ours() || !row) return;
     this.current = row;
     this.revealing = row;
     cx.notify();
@@ -455,9 +512,9 @@ export class Tree {
       ignored: () => { this.model.showIgnored = !this.model.showIgnored; },
       collapse: () => this.model.collapseAll(),
       reload: (_row, _rows, cx) => cx.spawn(async (cx) => { await this.model.reload(); cx.notify(); }),
-      rootHere: (row, _rows, cx) => { if (row) this.setRoot(this.dirOf(row), cx); },
-      rootUp: (_row, _rows, cx) => { if (this.model.root !== dirname(this.model.root)) this.setRoot(dirname(this.model.root), cx); },
-      rootHome: (_row, _rows, cx) => { if (this.tabRoot) this.setRoot(this.tabRoot, cx); },
+      rootHere: (row, _rows, cx) => { if (row) this.chooseRoot(this.dirOf(row), cx); },
+      rootUp: (_row, _rows, cx) => { if (this.model.root !== dirname(this.model.root)) this.chooseRoot(dirname(this.model.root), cx); },
+      rootHome: (_row, _rows, cx) => { if (this.tabRoot) this.chooseRoot(this.tabRoot, cx); },
       help: () => { this.overlayOpen = true; openKeyHelp(this.treeKey ?? TREE_KEY); },
       find: () => { this.filter = { query: "", results: [], seq: 0, root: this.findRoot() }; this.selected = 0; },
       leave: () => { this.handover.cancel(); run("pane.go", { direction: "left" }); },
@@ -518,7 +575,7 @@ export class Tree {
     const root = this.model.root, home = this.tabRoot;
     const crumb = (id, label, path, current) => div().id(id).flex_none().max_w(140).truncate().text_size(12)
       .text_color(current ? t.foreground : t.accent).when(!current, (el) => el.cursor_pointer().hover((s) => s.text_color(t.foreground))
-        .on_click((_e, cx) => this.setRoot(path, cx)))
+        .on_click((_e, cx) => this.chooseRoot(path, cx)))
       .child(label);
     const crumbs = [];
     if (root && home && !same(root, home)) {

@@ -343,4 +343,411 @@ assert.ok(installHint({ global: { "cmd-e": "mod.open:herdr-nvim" } }).includes("
 assert.ok(installHint({}).endsWith("Then open nvim again."));
 app.home = "/nonexistent-app-home";
 
+// nvim's file outside the tree's root: the tree moves to the tab's folder if
+// it holds the file, else the file's repo, else the file's folder.
+const { followRoot, revealAgain } = await import("../mods/herdr-nvim/tree-parts.js");
+assert.equal(followRoot("/vault/notes/a.md", "/vault", null), "/vault");
+assert.equal(followRoot("/work/repo/src/a.rs", "/vault", "/work/repo"), "/work/repo");
+assert.equal(followRoot("/tmp/scratch/a.md", "/vault", null), "/tmp/scratch");
+
+// The watch shows nvim's file again when it changed, or when the root moved
+// away from it (a cwd change re-roots the tree with the same file open).
+assert.ok(revealAgain("/a/x.md", "/b/y.md", "/a"));
+assert.ok(revealAgain("/ext/x.md", "/ext/x.md", "/vault"));
+assert.ok(!revealAgain("/vault/x.md", "/vault/x.md", "/vault"));
+assert.ok(!revealAgain(null, "/vault/x.md", "/vault"));
+
+// --- Reveals and expansions that finish late ---------------------------------
+// git and listings answer when a check lets them (`later`), so a tab switch,
+// a new root or a close can come in between.
+const later = () => { let done; const p = new Promise((r) => { done = r; }); return { p, done }; };
+const entriesOf = (entries) => ok(JSON.stringify({ entries }));
+
+// A reset while expandTo waits for a listing: the old expansion stops, and
+// opens or shows nothing in the new root.
+{
+  const slow = later();
+  app.exec = async (cmd, args) => {
+    if (args[0] === "app-list" && args[1] === "/a") { await slow.p; return entriesOf([{ name: ".hidden", dir: true, hidden: true }]); }
+    if (args[0] === "app-list") return entriesOf([{ name: "b.rs", dir: false }]);
+    return ok("");
+  };
+  const m = new TreeModel();
+  m.reset("/a");
+  const old = m.expandTo("/a/.hidden/a.rs");
+  m.reset("/b");
+  assert.equal(await m.expandTo("/b/b.rs"), "/b/b.rs");
+  slow.done();
+  assert.equal(await old, null);
+  assert.equal(m.showHidden, false, "the old root's hidden folder shows nothing here");
+  assert.ok(![...m.open].some((f) => f.startsWith("/a")), "no folder of the old root opened");
+}
+
+// A reveal of a file outside the root, whose git lookup finishes after the
+// tree moved on, leaves the tree where it is now.
+{
+  const { Tree } = await import("../mods/herdr-nvim/tree-view.js");
+  const cx = { focus_handle: () => ({}), notify() {}, spawn(f) { Promise.resolve().then(() => f(cx)).catch(() => {}); }, sleep: () => new Promise(() => {}) };
+  // Every repo lookup waits for `git.done()`; the tree's own git marks ask
+  // too (a lookup for its root), so all waiting ones answer together.
+  let waiting = [];
+  const git = { done: () => { waiting.forEach((w) => w.done()); waiting = []; } };
+  app.exec = async (cmd, args, opts) => {
+    if (cmd === "git" && args[0] === "rev-parse") {
+      const w = later(); waiting.push(w); await w.p;
+      return opts?.cwd?.startsWith("/ext/") ? ok(`${opts.cwd.split("/").slice(0, 3).join("/")}\n`) : { code: 128, stdout: "", stderr: "" };
+    }
+    if (args[0] === "app-list") return entriesOf([]);
+    return ok("{}");
+  };
+  const tree = (tab, root) => {
+    const t = new Tree(cx);
+    t.rootTab = tab; t.tabRoot = root; t.setRoot(root, cx);
+    return t;
+  };
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+
+  // Nothing in between: the tree moves to the file's repo and selects it.
+  let t = tree("A", "/tab-a");
+  let reveal = t.reveal("/ext/repo/src/x.rs", cx);
+  await tick(); git.done(); await reveal;
+  assert.equal(t.model.root, "/ext/repo");
+  assert.equal(t.current, "/ext/repo/src/x.rs");
+
+  // A switch to another tab while git answers: that tab keeps its own root,
+  // and doesn't remember tab A's file's repo as its own.
+  t = tree("A", "/tab-a");
+  reveal = t.reveal("/ext/other/x.rs", cx);
+  await tick();
+  t.rootTab = "B"; t.adopt("B", "/tab-b", cx);
+  git.done(); await reveal;
+  assert.equal(t.model.root, "/tab-b");
+  assert.equal(t.roots.rootFor("B", "/tab-b"), "/tab-b");
+
+  // A switch to a remote space (no folder) while git answers: no error, no root.
+  t = tree("A", "/tab-a");
+  reveal = t.reveal("/ext/third/x.rs", cx);
+  await tick();
+  t.rootTab = "R"; t.tabRoot = null; t.setRoot(null, cx);
+  git.done(); await reveal;
+  assert.equal(t.model.root, null);
+
+  // The view closed while git answers: nothing moves.
+  t = tree("A", "/tab-a");
+  reveal = t.reveal("/ext/fourth/x.rs", cx);
+  await tick();
+  t.close();
+  git.done(); await reveal;
+  assert.equal(t.model.root, "/tab-a");
+
+  // After git answered, a listing still pending: a switch to a tab showing
+  // the same repo, or a close, ends the reveal before it selects anything.
+  for (const after of ["switch", "close"]) {
+    let list = null;
+    app.exec = async (cmd, args, opts) => {
+      if (cmd === "git" && args[0] === "rev-parse") return ok("/same/repo\n");
+      if (args[0] === "app-list" && args[1] === "/same/repo/.hidden") { list = later(); await list.p; return entriesOf([{ name: "sub", dir: true }]); }
+      if (args[0] === "app-list" && args[1] === "/same/repo") return entriesOf([{ name: ".hidden", dir: true, hidden: true }]);
+      if (args[0] === "app-list") return entriesOf([]);
+      return ok("{}");
+    };
+    t = tree("A", "/tab-a");
+    reveal = t.reveal("/same/repo/.hidden/sub/x.rs", cx);
+    while (!list) await tick();
+    if (after === "switch") { app.focused = { space: "s", tab: "B", terminal: "t9", cwd: "/same/repo" }; t.follow(cx); } else t.close();
+    list.done(); await reveal;
+    app.focused = null;
+    assert.notEqual(t.current, "/same/repo/.hidden/sub/x.rs", `${after}: A's file not selected`);
+    assert.ok(![...t.model.open].includes("/same/repo/.hidden/sub"), `${after}: nothing opened past the stop`);
+  }
+}
+
+// A → B → A: a listing of A from before both resets is stale, even though the
+// root is A again; the newest listing stays.
+{
+  let old = null, calls = 0;
+  app.exec = async (cmd, args) => {
+    if (args[0] === "app-list" && args[1] === "/aba") {
+      calls++;
+      if (calls === 1) { old = later(); await old.p; return entriesOf([{ name: "stale.rs", dir: false }]); }
+      return entriesOf([{ name: "fresh.rs", dir: false }]);
+    }
+    return entriesOf([]);
+  };
+  const m = new TreeModel();
+  m.reset("/aba");
+  const first = m.load("/aba");
+  m.reset("/b");
+  m.reset("/aba");
+  await m.load("/aba");
+  old.done();
+  assert.equal(await first, false);
+  assert.deepEqual(m.entries.get("/aba").map((e) => e.name), ["fresh.rs"]);
+}
+
+// The watch loop, on the real watchCurrent and nvimState: nvim's state file
+// and its folder's changes come when a check says.
+{
+  const { Tree } = await import("../mods/herdr-nvim/tree-view.js");
+  const cx = { focus_handle: () => ({}), notify() {}, spawn(f) { Promise.resolve().then(() => f(cx)).catch(() => {}); }, sleep: () => new Promise(() => {}) };
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  const until = async (f) => { for (let i = 0; i < 200 && !f(); i++) await tick(); assert.ok(f(), "timed out"); };
+  // Only the state file's folder (/state) answers; the tree's own folder
+  // watches wait forever.
+  let change = null, read = null, state = {};
+  app.watchFolder = (dir) => { if (dir !== "/state") return new Promise(() => {}); change = later(); return change.p; };
+  app.readTextFile = async () => { if (read) await read.p; return JSON.stringify(state); };
+  app.exec = async (cmd, args, opts) => {
+    if (cmd === "git" && args[0] === "rev-parse") return opts?.cwd?.startsWith("/ext/") ? ok(`${opts.cwd.split("/").slice(0, 3).join("/")}\n`) : { code: 128, stdout: "", stderr: "" };
+    if (args[0] === "app-list") return entriesOf([]);
+    return ok("{}");
+  };
+  const watched = (tab, root, file) => {
+    const t = new Tree(cx);
+    t.place = { space: "s", tab, terminal: null, cwd: root };
+    t.rootTab = tab; t.tabRoot = root; t.setRoot(root, cx);
+    state = { file };
+    t.watchCurrent(t.place, cx, { file: null, watch: "/state/x.json" });
+    return t;
+  };
+  const write = async () => { const c = change; c.done(["/state/x.json"]); await until(() => change !== c); };
+
+  // The root moved away from nvim's unchanged file (here: back to the tab's
+  // folder by a cwd-style adopt, not the person): the next state write shows
+  // the file again.
+  let t = watched("A", "/tab-a", "/ext/repo/x.rs");
+  await until(() => change);
+  await write();
+  await until(() => t.model.root === "/ext/repo");
+  t.setRoot("/tab-a", cx);
+  await write();
+  await until(() => t.model.root === "/ext/repo");
+
+  // A root the person chose stays while nvim keeps the same file; a new
+  // file moves the tree again.
+  t.chooseRoot("/tab-a", cx);
+  await write();
+  await tick();
+  assert.equal(t.model.root, "/tab-a");
+  state = { file: "/ext/other/y.rs" };
+  await write();
+  await until(() => t.model.root === "/ext/other");
+
+  // A state read of tab A still pending when the tree switches to tab B:
+  // the old watch ends there, and B's root (and remembered root) stays B's.
+  t.close(); change = null;
+  // (1) A's read finishes while the switch still waits for B's folder
+  // (app-current): the old watch already ended at the switch.
+  t = watched("A", "/tab-a", "/ext/early/x.rs");
+  await until(() => change);
+  read = later();
+  let c0 = change; c0.done(["/state/x.json"]);
+  await tick();
+  const askB = later(), exec0 = app.exec;
+  app.exec = async (cmd, args, opts) => (args[0] === "app-current" ? (await askB.p, ok("{}")) : exec0(cmd, args, opts));
+  app.focused = { space: "s", tab: "B", terminal: "t9", cwd: "/tab-b" };
+  t.follow(cx);
+  read.done(); read = null;
+  for (let i = 0; i < 20; i++) await tick();
+  assert.equal(t.model.root, "/tab-a", "A's late file moved nothing while B's folder was pending");
+  askB.done();
+  await until(() => t.model.root === "/tab-b");
+  for (let i = 0; i < 20; i++) await tick();
+  assert.equal(t.model.root, "/tab-b");
+  app.exec = exec0; app.focused = null;
+  t.close(); change = null;
+  // (2) A's read finishes after B's watch started.
+  t = watched("A", "/tab-a", "/ext/race/x.rs");
+  await until(() => change);
+  read = later();
+  const c = change; c.done(["/state/x.json"]);
+  await tick();
+  app.focused = { space: "s", tab: "B", terminal: "t9", cwd: "/tab-b" };
+  t.follow(cx);
+  await until(() => t.model.root === "/tab-b");
+  read.done(); read = null;
+  for (let i = 0; i < 20; i++) await tick();
+  assert.equal(t.model.root, "/tab-b");
+  assert.equal(t.roots.rootFor("B", "/tab-b"), "/tab-b");
+  app.focused = null;
+  t.close(); change = null;
+
+  // A root picked in tab A survives a trip to tab B and back while A's file
+  // stays the same: shown and remembered.
+  t = watched("A", "/tab-a", "/ext/kept/x.rs");
+  t.place = { space: "s", tab: "A", terminal: "t1", cwd: "/tab-a" };
+  await until(() => change);
+  await write();
+  await until(() => t.model.root === "/ext/kept");
+  t.chooseRoot("/tab-a", cx);
+  // herdr-nvim's answer for the tab switched to: its file, folder and state file.
+  const exec1 = app.exec;
+  app.exec = async (cmd, args, opts) => (args[0] === "app-current" ? ok(JSON.stringify({ file: state.file, tab_root: state.cwd, watch: "/state/x.json" })) : exec1(cmd, args, opts));
+  for (const [tab, cwd] of [["B", "/tab-b"], ["A", "/tab-a"]]) {
+    app.focused = { space: "s", tab, terminal: "t1", cwd };
+    state = { file: tab === "A" ? "/ext/kept/x.rs" : null, cwd };
+    t.follow(cx);
+    await until(() => t.model.root === cwd);
+  }
+  app.exec = exec1;
+  for (let i = 0; i < 20; i++) await tick();
+  assert.equal(t.model.root, "/tab-a");
+  assert.equal(t.roots.rootFor("A", "/tab-a"), "/tab-a");
+  app.focused = null;
+
+  // The tab's folder moves (a cwd adopt): the pick was for the old folder, so
+  // the next state write shows nvim's file again.
+  t.adopt("A", "/tab-a2", cx);
+  await write();
+  await until(() => t.model.root === "/ext/kept");
+  t.close(); change = null;
+
+  // cmd-shift-e's read of tab A's state, still pending when the tree switches
+  // to tab B: B keeps its own folder and root.
+  t = watched("A", "/tab-a", null);
+  t.place = { space: "s", tab: "A", terminal: "t1", cwd: "/tab-a" };
+  t.watching = "/state/x.json"; t.watchingTab = "A";
+  read = later(); state = { file: "/tab-a/f.md", cwd: "/tab-a-moved" };
+  const pending = t.revealCurrent(cx);
+  await tick();
+  app.focused = { space: "s", tab: "B", terminal: "t1", cwd: "/tab-b" };
+  t.follow(cx);
+  await until(() => t.model.root === "/tab-b");
+  read.done(); read = null; await pending;
+  for (let i = 0; i < 20; i++) await tick();
+  assert.equal(t.tabRoot, "/tab-b");
+  assert.equal(t.model.root, "/tab-b");
+  app.focused = null;
+  t.close(); change = null;
+
+  // herdr-nvim's answer for the tab switched to, from `state`.
+  const exec2 = app.exec;
+  app.exec = async (cmd, args, opts) => (args[0] === "app-current" ? ok(JSON.stringify({ file: state.file, tab_root: state.cwd, watch: "/state/x.json" })) : exec2(cmd, args, opts));
+  const go = async (t, tab, cwd, file) => {
+    state = { file, cwd };
+    app.focused = { space: "s", tab, terminal: "t1", cwd };
+    t.follow(cx);
+    await until(() => t.tabRoot === cwd && change);
+  };
+
+  // A picked root that holds nvim's file: back from tab B, the tree still
+  // opens its folders and selects the file.
+  t = watched("A", "/tab-a", "/tab-a/deep/sub/x.rs");
+  t.place = { space: "s", tab: "A", terminal: "t1", cwd: "/tab-a" };
+  await until(() => change);
+  await t.reveal("/tab-a/deep/sub/x.rs", cx);
+  t.chooseRoot("/tab-a/deep", cx);
+  change = null; await go(t, "B", "/tab-b", null);
+  t.current = null;
+  change = null; await go(t, "A", "/tab-a", "/tab-a/deep/sub/x.rs");
+  await until(() => t.model.root === "/tab-a/deep");
+  await until(() => t.current === "/tab-a/deep/sub/x.rs" && t.model.open.has("/tab-a/deep/sub"));
+  t.close(); change = null;
+
+  // A pick for file X, then A's file changes to Y while the tree is on B:
+  // the pick is gone, so X opened again later moves the tree to X.
+  t = watched("A", "/tab-a", "/ext/first/x.rs");
+  t.place = { space: "s", tab: "A", terminal: "t1", cwd: "/tab-a" };
+  await until(() => change); await write();
+  await until(() => t.model.root === "/ext/first");
+  t.chooseRoot("/manual", cx);
+  change = null; await go(t, "B", "/tab-b", null);
+  change = null; await go(t, "A", "/tab-a", "/ext/second/y.rs");
+  await until(() => t.model.root === "/ext/second");
+  state = { file: "/ext/first/x.rs", cwd: "/tab-a" };
+  await write();
+  await until(() => t.model.root === "/ext/first");
+
+  // A pick under one tab folder, the folder moves away and back: the pick
+  // stays gone, and the file is shown.
+  t.chooseRoot("/manual", cx);
+  t.adopt("A", "/tab-a2", cx);
+  await write();
+  await until(() => t.model.root === "/ext/first");
+  t.adopt("A", "/tab-a", cx);
+  await write();
+  await until(() => t.model.root === "/ext/first");
+  app.focused = null;
+  t.close(); change = null;
+
+  // The first state read is newer than herdr-nvim's answer: a pick right
+  // after is for the newer file, and an unchanged-file write keeps it.
+  t = new Tree(cx);
+  t.place = { space: "s", tab: "N", terminal: null, cwd: "/tab-n" };
+  t.rootTab = "N"; t.tabRoot = "/tab-n"; t.setRoot("/tab-n", cx);
+  state = { file: "/ext/latest/y.rs", cwd: "/tab-n" };
+  t.watchCurrent(t.place, cx, { file: "/ext/older/x.rs", watch: "/state/x.json" });
+  await until(() => change);
+  t.chooseRoot("/manual", cx);
+  await write(); await tick();
+  assert.equal(t.model.root, "/manual");
+  // A watch that starts with an existing pick for Y, but nvim's first state
+  // read says Z: the pick goes, and Y opened again is shown.
+  state = { file: "/ext/zed/z.rs", cwd: "/tab-n" };
+  t.watchCurrent(t.place, cx, { file: "/ext/latest/y.rs", watch: "/state/x.json" });
+  await until(() => !t.choices.has("N"));
+  state = { file: "/ext/latest/y.rs", cwd: "/tab-n" };
+  await write();
+  await until(() => t.model.root === "/ext/latest");
+  t.close(); change = null;
+
+  // A → B → A with the same root, A's listing still pending: the reveal from
+  // before the trip doesn't resume (A has no file now).
+  let slow = null;
+  app.exec = async (cmd, args, opts) => {
+    if (args[0] === "app-current") return ok(JSON.stringify({ file: state.file, tab_root: state.cwd, watch: "/state/x.json" }));
+    if (args[0] === "app-list" && args[1] === "/tab-a/.hidden") { slow = later(); await slow.p; return entriesOf([{ name: "sub", dir: true }]); }
+    if (args[0] === "app-list" && args[1] === "/tab-a") return entriesOf([{ name: ".hidden", dir: true, hidden: true }]);
+    return exec2(cmd, args, opts);
+  };
+  t = new Tree(cx);
+  t.place = { space: "s", tab: "A", terminal: "t1", cwd: "/tab-a" };
+  t.rootTab = "A"; t.tabRoot = "/tab-a"; t.setRoot("/tab-a", cx);
+  const old = t.reveal("/tab-a/.hidden/sub/old.rs", cx);
+  await until(() => slow);
+  change = null; await go(t, "B", "/tab-a", null);
+  change = null; await go(t, "A", "/tab-a", null);
+  slow.done(); await old;
+  for (let i = 0; i < 20; i++) await tick();
+  assert.notEqual(t.current, "/tab-a/.hidden/sub/old.rs");
+  assert.ok(![...t.model.open].includes("/tab-a/.hidden/sub"));
+  app.exec = exec2; app.focused = null;
+  t.close(); change = null;
+}
+
+// Picking the root already shown cancels a reveal still waiting for git.
+{
+  const { Tree } = await import("../mods/herdr-nvim/tree-view.js");
+  const cx = { focus_handle: () => ({}), notify() {}, spawn(f) { Promise.resolve().then(() => f(cx)).catch(() => {}); }, sleep: () => new Promise(() => {}) };
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  let git = null;
+  app.exec = async (cmd, args) => {
+    if (cmd === "git" && args[0] === "rev-parse") { git = later(); await git.p; return ok("/ext/pending\n"); }
+    if (args[0] === "app-list") return entriesOf([]);
+    return ok("{}");
+  };
+  const t = new Tree(cx);
+  t.rootTab = "A"; t.tabRoot = "/tab-a"; t.setRoot("/tab-a", cx);
+  const reveal = t.reveal("/ext/pending/x.rs", cx);
+  while (!git) await tick();
+  t.chooseRoot("/tab-a", cx);
+  git.done(); await reveal;
+  assert.equal(t.model.root, "/tab-a");
+
+  // follow's lookup of the new tab's folder, still pending when the view
+  // closes: nothing adopts or watches after the close.
+  const ask = later();
+  app.exec = async (cmd, args) => (args[0] === "app-current" ? (await ask.p, ok(JSON.stringify({ tab_root: "/tab-c" }))) : ok("{}"));
+  app.focused = { space: "s", tab: "C", terminal: "t1", cwd: "/tab-c" };
+  t.follow(cx);
+  await tick();
+  t.close();
+  ask.done();
+  for (let i = 0; i < 20; i++) await tick();
+  assert.notEqual(t.tabRoot, "/tab-c");
+  app.focused = null;
+}
+app.watchFolder = () => new Promise(() => {});
+app.readTextFile = async () => { throw new Error("no files in this check"); };
+
 console.log("js checks: ok");

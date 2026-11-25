@@ -93,8 +93,10 @@ The first nvim pane shows a welcome with these keys, once
 
 ## The tree
 
-The tree is rooted at the tab's repo and follows nvim's file. Opening a file
-from it shows it in the tab's nvim, which takes the keyboard. It has
+The tree is rooted at the tab's repo and follows nvim's file. A file outside
+that folder moves the tree to the file's repo (else its folder), with a crumb
+back; nvim's own folder stays where it is. Opening a file from it shows it in
+the tab's nvim, which takes the keyboard. It has
 LazyVim's Snacks explorer keys (`/` find, `a` new, `r` rename, `d` delete,
 Tab to select several, …), and `?` lists them all.
 
