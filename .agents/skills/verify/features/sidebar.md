@@ -19,7 +19,7 @@ Press `prefix+e` in any pane of a tab. It works with one pane or many. Other pan
 - Toggle: `Ctrl+B`, `Type "e"`, `Wait+Screen /nvim sidebar/`. The template is `smoke/sidebar.tape`.
 - Without keys: `box exec <item> -- herdr plugin action invoke toggle --plugin chmarax.herdr-nvim` toggles in the focused pane.
 - Layout: `box exec <item> -- herdr pane list`, then `herdr pane layout --pane <id>`. For several panes, split inside the tape before toggling: `Type "herdr pane split --current --direction down >/dev/null"`, `Enter`.
-- Zoomed tab: split, then `Ctrl+B`, `Type "z"` (the tab title shows `Z`), then toggle. The scene for #88 checks nvim ends as the right half with both shells on the left.
+- Zoomed tab: split, then `Ctrl+B`, `Type "z"` (the tab title shows `Z`), then toggle. The scene `tests/e2e/scenes/sidebar-zoomed-tab.sh` (#88) checks nvim opens as the right half with both shells on the left, and that closing leaves the two shells, unzoomed.
 - Position: write the config in the tape's hidden setup, before `herdr` (every record starts with no config). Use backticks so the quotes survive: ``Type `mkdir -p ~/.config/herdr-nvim && printf '[sidebar]\nposition = "left"\n' > ~/.config/herdr-nvim/config.toml` `` then `Enter`, start herdr, toggle.
 - Persistence: in the sidebar `:e src/greet.js`, move the cursor (`Type "2Gw"`), toggle twice, and check the statusline still shows the same file and position.
 - Per-tab nvim and cleanup: `Type "herdr tab create --cwd ~/demo --focus >/dev/null"` in the pane, toggle there, then `box exec <item> -- /opt/herdr-nvim/bin/herdr-nvim daemons` lists one nvim per tab. `herdr tab close <tab-id>` or `herdr workspace close <id>` through `box exec` removes that nvim.

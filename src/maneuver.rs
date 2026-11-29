@@ -99,8 +99,11 @@ pub fn toggle(h: &mut dyn Layout, ctx: &Ctx) -> Result<()> {
     // herdr refuses pane moves into or out of a zoomed tab, and both
     // recover() and open() move panes. Opening the sidebar ends the zoom
     // anyway (the split shows every pane), so end it first, before the layout
-    // is read. Closing the sidebar does not zoom the tab again.
-    h.unzoom_tab(&ctx.tab)?;
+    // is read. Closing the sidebar does not zoom the tab again. Best-effort:
+    // on an unzoomed tab it changes nothing, and if it fails (a herdr without
+    // `pane zoom --off`) on a zoomed one, the first refused move fails the
+    // toggle with herdr's reason instead.
+    let _ = h.unzoom_tab(&ctx.tab);
     recover(h, &ctx.tab)?;
     open(h, ctx, config.sidebar.position)
 }
