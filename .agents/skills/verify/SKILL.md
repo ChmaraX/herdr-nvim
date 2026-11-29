@@ -33,6 +33,9 @@ and `nvim --headless --noplugin -u NONE -l tests/run.lua` are fine.
    or any command to check state (files, logs, env, transcripts).
 4. **Write repro.tape:** the user's steps as real keypresses.
    Follow the canonical tape mechanics in `tests/e2e/README.md#writing-a-tape`.
+   Or write a scene (`tests/e2e/README.md#scenes`): the same keys plus a
+   `check` that prints `FAIL <reason>`, run with `box scene <item> s.sh --run before`;
+   its verdict is an exit code, and the issue factory and PR skill use it.
 5. **Record on main** (worktree at main): `box record <item> repro.tape --run before`. Proof
    lands in `~/.cache/hnv-box/<item>/before/` (`$HNV_BOX_PROOF_DIR` overrides
    the root), stamped with `.worktree-rev` (commit, `(dirty)`) and `versions.txt`.
