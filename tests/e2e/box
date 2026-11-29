@@ -44,7 +44,14 @@ Usage:
       passed, which saves git diff HEAD and an untracked file list in the run dir.
       Prints the files produced. Starts from a fresh container/session unless
       --keep-session.
-  box reset <item>
+  box scene <item> <scene.sh> --run NAME [--replace] [--allow-dirty]
+      The one check and the one proof: a fresh box (as record), then the
+      scene's setup, play (filmed: its VHS keys) and check. Prints
+      "scene: <dir> (exit N)"; exit = check's (0 pass, 1 FAIL, 3 the run broke).
+      <dir> = $HNV_BOX_PROOF_DIR/_scenes/<item>/<NAME>/: .worktree-rev,
+      versions.txt, scene.sh, box/ (run.log, clip.mp4, screen.txt).
+      Scene format: tests/e2e/README.md#scenes; example: tests/e2e/scenes/.
+  box reset <item> | box sync <item>
       Recreate the box container (fresh herdr/herdr-nvim/pi state and ~/demo;
       the cargo target volume is kept), rebuild herdr-nvim from the worktree,
       restart herdr. Re-stamps /proof/.worktree-rev and /proof/versions.txt.
@@ -53,7 +60,10 @@ Usage:
       --offline (target: /cargo-target/test in the box's volume) and the lua
       tests, on a writable snapshot of /work (~/test-src, fresh git repo).
       Use this for code you did not write (external PRs): it never runs on
-      the host. Logs: <proof>/logs/test-*.log.
+      the host. Prints each failing test as "✖ <name> (<duration>)".
+      Logs: <proof>/logs/test-*.log.
+  box typecheck <item>
+      What CI checks before the tests: cargo fmt --check, in the box.
   box doctor <item>
       Read-only health check for a running box: container, /work mount and
       stamps, herdr server, linked plugin, mock LLM and free disk.
@@ -70,6 +80,8 @@ Usage:
   box versions [<item>]   Versions baked into the image.
 
 <item> is a short id like issue-42 or pr-41 ([a-z0-9][a-z0-9._-]*).
+A verb that finds the box in use by another (scene, record, test, typecheck,
+sync, reset, down) exits 75 ("box: busy") and changes nothing.
 Env: BOX_CPUS (4), BOX_MEMORY (6g), HNV_BOX_PROOF_DIR (~/.cache/hnv-box).
 EOF
 }
@@ -85,6 +97,24 @@ check_item() {
 }
 
 cname() { echo "hnv-box-$1"; }
+
+# One verb at a time a box: scene/record recreate the container under
+# whatever else runs in it. The lock is a link on the host, outside every
+# mount, made in one step: its target is "<verb> <pid>". A holder whose pid is
+# gone frees it. Busy: exit 75, changing nothing.
+lock_box() { # lock_box <item> <verb>
+  local l="$PROOF_ROOT/_locks/$1" h
+  mkdir -p "$PROOF_ROOT/_locks"
+  if ! ln -s "${2// /_} $$" "$l" 2>/dev/null; then
+    h=$(readlink "$l" 2>/dev/null || true)
+    if [ -n "$h" ] && kill -0 "${h##* }" 2>/dev/null; then
+      printf 'box: busy: %s (pid %s) is using box %s\n' "${h% *}" "${h##* }" "$1" >&2; exit 75
+    fi
+    rm -f "$l"; ln -s "${2// /_} $$" "$l" 2>/dev/null || { printf 'box: busy: box %s\n' "$1" >&2; exit 75; }
+  fi
+  LOCK_LINK=$l
+  trap 'rm -f "$LOCK_LINK"' EXIT
+}
 vname() { echo "hnv-box-target-$1"; }
 
 # Only ever touch containers/volumes that carry our label.
@@ -264,6 +294,7 @@ cmd_record() {
   [ -z "$run" ] || [[ "$run" =~ ^[a-z0-9][a-z0-9._-]{0,62}$ ]] \
     || die "record: invalid run name '$run' (e.g. before, after)"
   need_docker; require_running "$item"
+  lock_box "$item" "record ${run:-$(basename "$tape")}"
   local proof wt rev name tag final tmp cwd marker
   proof=$(proof_dir "$item"); wt=$(box_worktree "$item")
   [ -n "$wt" ] && [ -d "$wt" ] || die "record: cannot determine worktree for '$item'"
@@ -332,8 +363,12 @@ cmd_record() {
   rm -f "$marker"
 }
 
+# reset, and sync (the contract's name): /work is a live read-only mount, so
+# the box always sees the worktree; this rebuilds herdr-nvim from it in a
+# fresh container.
 cmd_reset() {
   local item="${1:-}"; check_item "$item"; need_docker; require_running "$item"
+  lock_box "$item" reset
   local proof wt; proof=$(proof_dir "$item"); wt=$(box_worktree "$item")
   recreate_container "$item"
   stamp "$item" "$wt" "$proof"
@@ -352,7 +387,8 @@ cmd_test() {
   # (mtimes kept, so cargo stays incremental) with a fresh one-commit repo.
   # Own target dir: cargo does not rebuild when only the package path
   # changes, and test binaries bake in CARGO_MANIFEST_DIR.
-  local S=/home/box/test-src
+  local S=/home/box/test-src t0
+  lock_box "$item" test
   info "snapshot /work -> $S in box '$item' ($(cat "$proof/.worktree-rev" 2>/dev/null || echo '?'))"
   docker exec "$c" sh -c "set -e; rm -rf $S; mkdir -p $S
     cd /work && tar --exclude=./.git --exclude=./target --exclude=./bin -cf - . | tar -xf - -C $S
@@ -360,17 +396,109 @@ cmd_test() {
     || die "test: could not snapshot /work"
   if [ "$what" != lua ]; then
     info "cargo test --locked --offline in box '$item' (target: /cargo-target/test)"
-    docker exec -w "$S" -e CARGO_TARGET_DIR=/cargo-target/test -e HERDR_NVIM_PLUGIN_ROOT="$S" "$c" cargo test --locked --offline 2>&1 | tee "$proof/logs/test-cargo.log" \
-      || { rc=1; info "cargo test FAILED (log: $proof/logs/test-cargo.log)"; }
+    # --report-time (each test's duration) is a libtest -Z flag: the runner
+    # lets the test binaries take it on stable, without touching the build.
+    t0=$SECONDS
+    docker exec -w "$S" -e CARGO_TARGET_DIR=/cargo-target/test -e HERDR_NVIM_PLUGIN_ROOT="$S" "$c" \
+      cargo test --locked --offline --config "target.'cfg(all())'.runner=['env','RUSTC_BOOTSTRAP=1']" \
+      -- -Z unstable-options --report-time >"$proof/logs/test-cargo.log" 2>&1 || rc=1
+    report_failures cargo "$proof/logs/test-cargo.log" $((SECONDS - t0)) || rc=1
   fi
   if [ "$what" != cargo ]; then
     info "lua tests in box '$item'"
-    docker exec -w "$S" -e HERDR_NVIM_PLUGIN_ROOT="$S" "$c" nvim --headless --noplugin -u NONE -l tests/run.lua 2>&1 | tee "$proof/logs/test-lua.log" \
-      || { rc=1; info "lua tests FAILED (log: $proof/logs/test-lua.log)"; }
-    echo  # tests/run.lua ends without a newline
+    t0=$SECONDS
+    docker exec -w "$S" -e HERDR_NVIM_PLUGIN_ROOT="$S" "$c" nvim --headless --noplugin -u NONE -l tests/run.lua \
+      >"$proof/logs/test-lua.log" 2>&1 || rc=1
+    report_failures lua "$proof/logs/test-lua.log" $((SECONDS - t0)) || rc=1
   fi
   [ $rc = 0 ] || die "tests failed (logs: $proof/logs/test-*.log)"
   info "tests passed (logs: $proof/logs/test-*.log)"
+}
+
+# report_failures cargo|lua <log> <seconds>: the suite's summary, then each
+# failing test as "✖ <name> (<duration>)". A suite that failed without naming
+# a test (a build error, a crash) is one ✖ line itself. Exit 1 on any ✖.
+report_failures() {
+  local suite=$1 log=$2 secs=$3 out
+  case $suite in
+    cargo) grep -E '^test result:' "$log" >&2 || true
+      out=$(sed -nE 's/^test (.+) \.\.\. FAILED( <([0-9.]+s)>)?$/✖ \1 (\3)/p' "$log" | sed 's/ ()$/ (0s)/')
+      grep -q '^error: could not compile' "$log" && out+=$'\n'"✖ cargo test: did not build (${secs}s)" ;;
+    lua) grep -E '^[0-9]+/[0-9]+ passed' "$log" >&2 || true
+      # "FAIL <name> (<ms>)"; a tree older than the durations: "FAIL <name>: <error>".
+      out=$(sed -nE -e 's/^FAIL (.+) \(([0-9.]+m?s)\)$/✖ \1 (\2)/p' -e 's/^FAIL (.+): [^ ]*\.lua:[0-9]+: .*/✖ \1 (0s)/p' "$log")
+      grep -qE '^[0-9]+/[0-9]+ passed' "$log" || out+=$'\n'"✖ lua tests: did not finish (${secs}s)" ;;
+  esac
+  out=$(sed '/^$/d' <<<"$out")
+  [ -z "$out" ] && return 0
+  echo "$out"
+  info "$suite: failures above (log: $log)"
+  return 1
+}
+
+cmd_typecheck() {
+  local item="${1:-}"; check_item "$item"; need_docker; require_running "$item"
+  lock_box "$item" typecheck
+  # Only reads /work, so it runs there (no snapshot). CI runs no clippy.
+  info "cargo fmt --check in box '$item'"
+  docker exec -w /work "$(cname "$item")" cargo fmt --check || die "typecheck: cargo fmt --check failed (run cargo fmt)"
+  info "typecheck clean"
+}
+
+# A scene: a fresh box, then setup, play (filmed), check (image/bin/box-scene).
+# The run dir is on the host, outside every mount of the box: the box's output
+# comes out by docker cp (links copied as links), then links are removed, so
+# nothing the box wrote can point the host (or the factory) at a host file.
+cmd_scene() {
+  local item="${1:-}" scene="${2:-}"; shift 2 || die "scene: usage: box scene <item> <scene.sh> --run NAME [--replace]"
+  local run="" replace=0 allow_dirty=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --run) run="${2:?--run needs a name, e.g. before or after}"; shift 2;;
+      --replace) replace=1; shift;;
+      --allow-dirty) allow_dirty=1; shift;;
+      *) die "scene: unknown option '$1'";;
+    esac
+  done
+  check_item "$item"; [ -f "$scene" ] || die "scene: no scene '$scene'"
+  [[ "$run" =~ ^[a-z0-9][a-z0-9._-]{0,62}$ ]] || die "scene: --run NAME is required (e.g. before, after)"
+  need_docker; require_running "$item"
+  lock_box "$item" "scene $run"
+  local proof wt rev dir c rc=0; proof=$(proof_dir "$item"); wt=$(box_worktree "$item"); c=$(cname "$item")
+  [ -n "$wt" ] && [ -d "$wt" ] || die "scene: cannot determine worktree for '$item'"
+  if [[ "$run" =~ ^(before|after)$ ]] && worktree_dirty "$wt" && [ $allow_dirty = 0 ]; then
+    die "scene: --run $run requires a clean worktree; pass --allow-dirty to keep git diff HEAD with the run"
+  fi
+  dir="$PROOF_ROOT/_scenes/$item/$run"
+  [ ! -e "$dir" ] || [ $replace = 1 ] || die "scene: $dir exists; pass --replace to run it again"
+  local p; for p in "$PROOF_ROOT" "$PROOF_ROOT/_scenes" "$PROOF_ROOT/_scenes/$item" "$dir"; do
+    [ ! -L "$p" ] || die "scene: $p is a link; refusing to write through it"
+  done
+  rm -rf "$dir"; mkdir -p "$dir/box"
+  rev=$(worktree_rev "$wt"); echo "$rev" >"$dir/.worktree-rev"
+  if worktree_dirty "$wt"; then git -C "$wt" diff HEAD >"$dir/git-diff-head.patch" || true; fi
+  cp "$scene" "$dir/scene.sh"
+
+  info "scene $run in box '$item': fresh box from $wt @ $rev"
+  recreate_container "$item"
+  write_versions "$item" "$dir/versions.txt"
+  if ! docker exec "$c" box-start >"$dir/box/box-start.log" 2>&1; then
+    rc=3; echo "[scene] the box did not start (herdr-nvim build or herdr): see box-start.log" >"$dir/box/run.log"
+  else
+    echo "$rev" >"$proof/.last-build-rev"; echo "$rev" >"$proof/.worktree-rev"
+    docker exec "$c" mkdir -p /tmp/scene/tapes
+    docker cp -q "$dir/scene.sh" "$c:/tmp/scene/scene.sh"
+    docker cp -q "$BOX_DIR/smoke/_start.tape" "$c:/tmp/scene/tapes/_start.tape"
+    docker cp -q "$BOX_DIR/image/bin/box-scene" "$c:/tmp/scene/box-scene"
+    docker exec "$c" bash /tmp/scene/box-scene /tmp/scene || rc=$?
+    rm -rf "$dir/box.tmp"; docker cp -q "$c:/tmp/scene/box" "$dir/box.tmp" 2>/dev/null || info "scene: the run wrote nothing to pull"
+    if [ -d "$dir/box.tmp" ]; then
+      find "$dir/box.tmp" -type l -print -delete | sed 's/^/box: removed a link the box made: /' >&2
+      cp -R "$dir/box.tmp/." "$dir/box/"; rm -rf "$dir/box.tmp"
+    fi
+  fi
+  echo "scene: $dir (exit $rc)"
+  return $rc
 }
 
 cmd_doctor() {
@@ -487,6 +615,7 @@ cmd_down() {
   fi
   local item="${1:-}" keep=0; check_item "$item"
   [ "${2:-}" = --keep-volume ] && keep=1
+  lock_box "$item" down
   local c proof; c=$(cname "$item"); proof=$(proof_dir "$item")
   if docker inspect "$c" >/dev/null 2>&1; then
     is_box "$c" || die "down: $c is not a box container; refusing to remove it"
@@ -515,8 +644,10 @@ case "$sub" in
   build) cmd_build "$@";;
   up) cmd_up "$@";;
   record) cmd_record "$@";;
-  reset) cmd_reset "$@";;
+  reset|sync) cmd_reset "$@";;
   test) cmd_test "$@";;
+  typecheck) cmd_typecheck "$@";;
+  scene) cmd_scene "$@";;
   doctor) cmd_doctor "$@";;
   scenario) cmd_scenario "$@";;
   exec) cmd_exec "$@";;

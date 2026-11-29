@@ -64,7 +64,10 @@ RUN case "$TARGETARCH" in arm64) a=arm64;; amd64) a=x64;; esac \
 RUN useradd -m -u 1000 -s /bin/bash box \
  && mkdir -p /work /cargo-target /proof /opt/herdr-nvim \
  && chown -R box:box /usr/local/cargo /work /cargo-target /proof /opt/herdr-nvim
+# The box builds release without LTO: the same code and behavior as the
+# shipped binary, but a rebuild after a change takes about 15 s, not 5 min.
 ENV CARGO_TARGET_DIR=/cargo-target CARGO_NET_OFFLINE=true \
+    CARGO_PROFILE_RELEASE_LTO=false \
     VHS_NO_SANDBOX=true SHELL=/bin/bash
 USER box
 WORKDIR /home/box
@@ -75,7 +78,8 @@ WORKDIR /home/box
 # herdr-nvim crate itself. /cargo-target seeds each box's named volume.
 COPY --from=manifests --chown=box:box /m/Cargo.toml /m/Cargo.lock /work/
 RUN cd /work && mkdir -p src examples \
- && echo 'fn main() {}' > src/main.rs && cp src/main.rs examples/fff_cold.rs \
+ && echo 'fn main() {}' > src/main.rs \
+ && for e in $(awk '/^\[\[example\]\]/{x=1;next} x&&/^name *=/{gsub(/[" ]/,"");sub(/name=/,"");print;x=0}' Cargo.toml); do cp src/main.rs "examples/$e.rs"; done \
  && CARGO_NET_OFFLINE=false cargo fetch --locked \
  && cargo build --release --locked --offline \
  && rm -rf /cargo-target/release/herdr-nvim* /cargo-target/release/deps/herdr_nvim-* \
@@ -90,6 +94,10 @@ RUN case "$TARGETARCH" in arm64) a=aarch64;; amd64) a=x86_64;; esac \
  && mkdir -p /home/box/.local/bin && curl -fsSL -o /home/box/.local/bin/herdr "$u" \
  && chmod +x /home/box/.local/bin/herdr && /home/box/.local/bin/herdr --version
 ENV PATH=/home/box/.local/bin:/opt/box/bin:$PATH
+
+# rustfmt for `box typecheck` (CI's `cargo fmt --check`). Late, so adding it
+# reuses the slow layers above.
+RUN rustup component add rustfmt && cargo fmt --version
 
 # ---------------------------------------------------------------- box runtime
 COPY --chown=box:box image/ /opt/box/

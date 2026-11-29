@@ -21,14 +21,17 @@ Use it to reproduce a bug and to verify a fix.
 B=~/projects/herdr-nvim/tests/e2e/box
 $B build                                    # build image hnv-box:latest (~8 min cold)
 $B up issue-42 <worktree> [--scenario f.json]  # start the box, build herdr-nvim, start herdr
+$B scene issue-42 my-scene.sh --run before  # fresh box, setup, play (filmed), check: see Scenes
 $B record issue-42 my.tape --run before     # run a tape; outputs go to <proof>/before/
 $B record issue-42 my.tape --run before --replace  # deliberately overwrite a run
 $B test issue-42                            # cargo test + lua tests, inside the box
+$B typecheck issue-42                       # what CI checks before the tests: cargo fmt --check
 $B doctor issue-42                          # read-only health check for stale/broken boxes
 $B scenario issue-42 other.json             # swap the mock LLM script
 $B exec issue-42 -- herdr pane list         # run any command in the box
 $B shell issue-42                           # interactive shell in the box
 $B reset issue-42                           # fresh container (herdr/pi state, ~/demo); rebuilds herdr-nvim
+$B sync issue-42                            # the same as reset (/work is live; this rebuilds from it)
 $B logs issue-42                            # build, herdr, mock-LLM and vhs logs
 $B ls                                       # list boxes
 $B down issue-42                            # remove the box (proof is kept)
@@ -51,7 +54,42 @@ Proof goes to `~/.cache/hnv-box/<item>/` (set `HNV_BOX_PROOF_DIR` to use another
 - `logs/`: box-start, cargo build, herdr, mock LLM, `vhs-<run>-<tape>.log`, `test-*.log`
 - `scenario.json`: the active scenario for the box; absent means the default scenario applies
 
-After you edit the worktree on the host, run `box reset <item>`, or just `box record`. Both recreate the runtime container and rebuild herdr-nvim; `box reset` uses the same fresh-container path as a default recording. `box record --keep-session` keeps state but rebuilds when the worktree revision changed. Only the herdr-nvim crate is compiled (about 70 s with release LTO); dependencies are precompiled in the image.
+The box builds the release profile without LTO (`CARGO_PROFILE_RELEASE_LTO=false` in the image): the same code as the shipped binary, rebuilt in about 15 s instead of 5 min.
+
+After you edit the worktree on the host, run `box reset <item>`, or just `box record`. Both recreate the runtime container and rebuild herdr-nvim; `box reset` uses the same fresh-container path as a default recording. `box record --keep-session` keeps state but rebuilds when the worktree revision changed. Only the herdr-nvim crate is compiled (about 15 s); dependencies are precompiled in the image.
+
+**One verb at a time a box.** A verb that finds the box in use by another run (`scene`, `record`, `test`, `typecheck`, `sync`/`reset`, `down`) prints `box: busy: …` and exits 75, changing nothing. The lock is `$HNV_BOX_PROOF_DIR/_locks/<item>`, a link whose target names the holder; a holder whose process is gone frees it.
+
+## Scenes
+
+A scene is the one check and the one proof of a change the user can see: the same `scene.sh` runs on `main` (it must fail, with a `FAIL` line naming the bug) and on the fix (it must pass), and its two clips are the before/after. The issue factory runs every item this way. Example: [`scenes/comment-empty-line.sh`](scenes/comment-empty-line.sh) (#58: a comment on a selection that ends on an empty line).
+
+```sh
+$B scene issue-42 my-scene.sh --run before [--replace] [--allow-dirty]
+# scene: ~/.cache/hnv-box/_scenes/issue-42/before (exit 1)
+```
+
+`box scene` recreates the box (a fresh herdr server, herdr-nvim rebuilt from the worktree, a clean `~/demo`), then runs `scene.sh` in it, one part at a time, each as `bash scene.sh <part>` in `~/demo`:
+
+| Part | Does | Exit |
+|---|---|---|
+| `setup` | builds the state with shell commands (files in `~/demo`, a config in `~/.config/herdr-nvim/`). Not filmed. | non-zero: the run is broken, not the bug |
+| `play` | **prints** VHS commands: what the user does (`Ctrl+B`, `Type "e"`, `Enter`, `Wait+Screen /re/`, `Sleep 1s`). They run filmed after the hidden [`smoke/_start.tape`](smoke/_start.tape): herdr attached, the shell in `~/demo`. | |
+| `check` | reads the real state after `play` and prints `FAIL <what the user sees that is wrong>` and exits 1, or exits 0. | 0 or 1 |
+| `crop` | optional: `width:height:x:y` of the clip, in pixels of the 1400×800 frame. The sidebar pane is `590:770:810:30`. | |
+
+What `check` can read: `$SCENE_SCREEN` (the last frame as text: what the user saw), the sidebar's nvim (`nvim --server /tmp/herdr-nvim/w1_t1.sock --remote-expr …`; an nvim stopped at a hit-enter prompt answers nothing, so read the screen first, and wrap it in `timeout`), `herdr pane list` / `herdr pane read`, `box-agent-input`, files. It may write extra proof to `$SCENE_OUT`.
+
+The exit of `box scene` is `check`'s. Exit 3 means there is no verdict: setup failed, the box did not build, `play` stopped (VHS writes no clip when a `Wait` times out), or `check` hung. So **in `play`, wait only for what shows with and without the bug**; seeing the bug's result is `check`'s job. Wait for the sidebar's nvim (`Wait+Screen /\[No Name\]/`), not its pane title, before typing into it: keys sent before nvim attaches are lost.
+
+The run dir is `$HNV_BOX_PROOF_DIR/_scenes/<item>/<run>/` (outside the box's mounts):
+
+- `.worktree-rev`, `versions.txt`, `scene.sh` (the scene as run), `git-diff-head.patch` when the worktree was dirty
+- `box/run.log`: the parts' output, with check's `FAIL` line
+- `box/clip.mp4`: `play`, filmed (cropped by `crop`)
+- `box/screen.txt` (the last frame as text), `box/scene.tape` (the tape that ran), `box/vhs.log`, `box/box-start.log`
+
+`--run before` and `--run after` refuse a dirty worktree unless `--allow-dirty`; an existing run dir is refused unless `--replace`. What the box wrote comes out by `docker cp`; links it made are removed.
 
 ## Health checks
 
@@ -76,7 +114,9 @@ These commands are on PATH inside the box. Call them from a tape (as the user's 
 
 ## Running the tests
 
-`box test <item> [cargo|lua]` runs `cargo test --locked --offline` and `nvim --headless --noplugin -u NONE -l tests/run.lua` inside the box. Logs go to `logs/test-cargo.log` and `logs/test-lua.log`; the exit code is non-zero if either fails.
+`box test <item> [cargo|lua]` runs `cargo test --locked --offline` and `nvim --headless --noplugin -u NONE -l tests/run.lua` inside the box. Logs go to `logs/test-cargo.log` and `logs/test-lua.log`; the exit code is non-zero if either fails. Each failing test prints one line on stdout, `✖ <name> (<duration>)` (cargo's `module::test` names, the lua test's name); a suite that fails without naming a test (a build error) is one `✖ cargo test: did not build` line.
+
+`box typecheck <item>` runs what CI checks before the tests: `cargo fmt --check` (CI runs no clippy). It only reads `/work`, so it takes under a second.
 
 It copies `/work` to a writable snapshot (`~/test-src` in the box, with a fresh one-commit git repo) and builds into `/cargo-target/test`. A plain `box exec <item> -- sh -c 'cd /work && cargo test --offline'` does not work: `/work` is read-only (some tests write under `target/`) and, for a git worktree, `/work/.git` points at a host path, so git-based tests fail. The lua tests alone also run straight from `/work`: `box exec <item> -- sh -c 'cd /work && nvim --headless --noplugin -u NONE -l tests/run.lua'`. The first `box test` compiles the debug dependencies (about 2 min); later runs are incremental.
 
