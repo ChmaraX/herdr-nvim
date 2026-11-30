@@ -36,8 +36,8 @@ Try to add one visual artifact, whichever suits the change best:
 
 ### Verification & proof
 
-Always try to verify the change at runtime, on the most faithful reproduction there is: the test box, the real
-herdr TUI with herdr-nvim built from the change (for the app mod: the real Herdr app, see below).
+Always try to verify the change at runtime, on the most faithful reproduction there is: the test box, with
+herdr-nvim built from the change, in the real herdr TUI or the real Herdr app (its side, see below).
 
 The output is a before/after artifact: a screenshot if the change is simple, otherwise a video. What matters is to
 show how it behaves from the actual user's point of view, so anyone watching sees the exact problem before and the
@@ -55,8 +55,17 @@ types, CI), say how it was checked.
 
 One scene, run twice with `box scene` ([tests/e2e/README.md](../../../tests/e2e/README.md#scenes)): on `main` it
 must fail on the bug's `FAIL` line, on your branch it must pass. Write the scene outside the worktree (it's proof,
-not part of the PR), with `setup`, `play`, `check` and `crop`; `tests/e2e/scenes/comment-empty-line.sh` is the
-example. Commit first: `--run before|after` refuses a dirty worktree.
+not part of the PR), with `setup`, `play`, `check` and `crop`. Commit first: `--run before|after` refuses a dirty
+worktree.
+
+**Pick the side** with the scene's second line (`box sides` lists them; a scene without one exits 2):
+
+- `# side: app`: the change is in the Herdr app mod (`herdr-app/`, the Files tree, Preview, `cmd-o`, the `--app`
+  install). The box starts a fresh Linux Herdr app with the mod installed; `play` clicks and types with `app`
+  verbs. Example: `tests/e2e/scenes/preview-font-size.sh`.
+- `# side: tui`: the change is in the herdr TUI plugin (the sidebar, the picker, comments in herdr). `play` prints
+  VHS keys. Example: `tests/e2e/scenes/sidebar-zoomed-tab.sh`.
+- Shared code (`src/`, `lua/`): the side the issue was reported on.
 
 ```sh
 tests/e2e/box build                                  # once, if `docker images hnv-box` is empty
@@ -68,7 +77,8 @@ tests/e2e/box scene pr-mine ~/scenes/my-fix.sh --run after     # scene: …/_sce
 tests/e2e/box down pr-main; tests/e2e/box down pr-mine; git worktree remove ../hnv-main
 ```
 
-Look at both clips (`<dir>/box/clip.mp4`; `<dir>/box/screen.txt` is the last frame as text) before you attach
+Look at both clips (`<dir>/box/clip.mp4`; tui: `<dir>/box/screen.txt` is the last frame as text; app:
+`<dir>/box/check.png` is the app after `check`) before you attach
 them: the bug must show in the first and be gone in the second. Before and after that look the same are a
 finding, not proof: check that the scene drives the path you changed. Then attach the two clips, each with its
 alt text, and put them in the body under "Verification & proof" (`gh` rewrites the local paths to the uploaded
@@ -84,6 +94,6 @@ gh pr create --title "fix(sidebar): …" --body-file body.md \
 
 If some uploads fail, `gh` exits non-zero but keeps the ones that worked: attach the missing ones again.
 
-**The app mod** (`herdr-app/`): the box has no Herdr app yet. Make the before/after with
-`herdr-app/e2e/run.sh` on macOS (screenshots of a private app, in its `--proof` dir), for your own code
-only, or in your own app.
+**macOS-only app behaviour** (what the Linux app can't show: ⌘ keys, macOS menus and paths): make the
+before/after with `herdr-app/e2e/run.sh` on macOS (screenshots of a private app, in its `--proof` dir), for
+your own code only.

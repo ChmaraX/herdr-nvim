@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# box: isolated, offline test box for herdr-nvim (real herdr + herdr-nvim built
-# from a worktree + real pi on a scripted mock LLM, recorded with VHS).
+# box: isolated, offline test box for herdr-nvim, both sides: the herdr TUI
+# (real herdr + herdr-nvim built from a worktree + real pi on a scripted mock
+# LLM, recorded with VHS) and the Herdr desktop app (its Linux release on a
+# virtual X display, with the app mod installed from the worktree).
 # Runs on the host; everything herdr-related happens inside the container.
 # See tests/e2e/README.md.
 set -euo pipefail
@@ -21,9 +23,10 @@ usage() {
   cat <<'EOF'
 box - isolated offline test box for herdr-nvim (Docker)
 
-Each box is one container running real herdr + herdr-nvim (built from a
-worktree you pass in) + real pi talking to a scripted mock LLM. No network,
-no credentials. Drive it with VHS tapes (keypresses) and get GIF/PNG proof.
+Each box is one container with herdr-nvim built from a worktree you pass in,
+and both of its sides: tui (real herdr + real pi talking to a scripted mock
+LLM, driven with VHS tapes) and app (the real Herdr app on a virtual X
+display, driven with real clicks and keys). No network, no credentials.
 
 Usage:
   box build [--src DIR] [--herdr VER] [--pi VER] [--no-cache]
@@ -44,12 +47,16 @@ Usage:
       passed, which saves git diff HEAD and an untracked file list in the run dir.
       Prints the files produced. Starts from a fresh container/session unless
       --keep-session.
+  box sides               The sides a scene can start, one a line: app, tui.
   box scene <item> <scene.sh> --run NAME [--replace] [--allow-dirty]
-      The one check and the one proof: a fresh box (as record), then the
-      scene's setup, play (filmed: its VHS keys) and check. Prints
-      "scene: <dir> (exit N)"; exit = check's (0 pass, 1 FAIL, 3 the run broke).
+      The one check and the one proof: a fresh box (as record), then only the
+      side the scene names (`# side: app|tui`: a fresh Herdr app with the mod
+      installed, or the herdr TUI), the scene's setup, play (filmed) and check.
+      Prints "scene: <dir> (exit N)"; exit = check's (0 pass, 1 FAIL, 3 the run
+      broke; 2 the scene names no side).
       <dir> = $HNV_BOX_PROOF_DIR/_scenes/<item>/<NAME>/: .worktree-rev,
-      versions.txt, scene.sh, box/ (run.log, clip.mp4, screen.txt).
+      versions.txt, scene.sh, box/ (run.log, clip.mp4; tui: screen.txt; app:
+      clip.webp, setup.png, check.png, app.log).
       Scene format: tests/e2e/README.md#scenes; example: tests/e2e/scenes/.
   box reset <item> | box sync <item>
       Recreate the box container (fresh herdr/herdr-nvim/pi state and ~/demo;
@@ -445,6 +452,17 @@ cmd_typecheck() {
   info "typecheck clean"
 }
 
+# The sides a scene can start: the herdr TUI (VHS) and the Herdr app (Xvfb).
+SIDES="app tui"
+cmd_sides() { printf '%s\n' $SIDES; }
+# scene_side <scene.sh>: its `# side: app|tui` line (in its first 20 lines);
+# fails when it names none or another.
+scene_side() {
+  local side
+  side=$(head -n 20 "$1" | sed -nE 's/^#[[:space:]]*side:[[:space:]]*([a-z]+)[[:space:]]*$/\1/p' | head -1)
+  [ -n "$side" ] && [[ " $SIDES " == *" $side "* ]] && echo "$side"
+}
+
 # A scene: a fresh box, then setup, play (filmed), check (image/bin/box-scene).
 # The run dir is on the host, outside every mount of the box: the box's output
 # comes out by docker cp (links copied as links), then links are removed, so
@@ -462,6 +480,7 @@ cmd_scene() {
   done
   check_item "$item"; [ -f "$scene" ] || die "scene: no scene '$scene'"
   [[ "$run" =~ ^[a-z0-9][a-z0-9._-]{0,62}$ ]] || die "scene: --run NAME is required (e.g. before, after)"
+  local side; side=$(scene_side "$scene") || { echo "scene: name the side (# side: app|tui)" >&2; exit 2; }
   need_docker; require_running "$item"
   lock_box "$item" "scene $run"
   local proof wt rev dir c rc=0; proof=$(proof_dir "$item"); wt=$(box_worktree "$item"); c=$(cname "$item")
@@ -479,18 +498,23 @@ cmd_scene() {
   if worktree_dirty "$wt"; then git -C "$wt" diff HEAD >"$dir/git-diff-head.patch" || true; fi
   cp "$scene" "$dir/scene.sh"
 
-  info "scene $run in box '$item': fresh box from $wt @ $rev"
+  info "scene $run ($side side) in box '$item': fresh box from $wt @ $rev"
   recreate_container "$item"
   write_versions "$item" "$dir/versions.txt"
   if ! docker exec "$c" box-start >"$dir/box/box-start.log" 2>&1; then
     rc=3; echo "[scene] the box did not start (herdr-nvim build or herdr): see box-start.log" >"$dir/box/run.log"
   else
     echo "$rev" >"$proof/.last-build-rev"; echo "$rev" >"$proof/.worktree-rev"
-    docker exec "$c" mkdir -p /tmp/scene/tapes
+    # The runner and each side's helpers of this checkout (the trusted one),
+    # not the image's: a box from an older image runs today's.
+    docker exec "$c" mkdir -p /tmp/scene/tapes /tmp/scene/bin /tmp/scene/app/e2e
     docker cp -q "$dir/scene.sh" "$c:/tmp/scene/scene.sh"
     docker cp -q "$BOX_DIR/smoke/_start.tape" "$c:/tmp/scene/tapes/_start.tape"
     docker cp -q "$BOX_DIR/image/bin/box-scene" "$c:/tmp/scene/box-scene"
-    docker exec "$c" bash /tmp/scene/box-scene /tmp/scene || rc=$?
+    docker cp -q "$BOX_DIR/image/bin/app" "$c:/tmp/scene/bin/app"
+    docker cp -q "$BOX_DIR/image/app/." "$c:/tmp/scene/app/"
+    local f; for f in lib.sh probe.py; do docker cp -q "$REPO_DIR/herdr-app/e2e/$f" "$c:/tmp/scene/app/e2e/$f"; done
+    docker exec "$c" bash /tmp/scene/box-scene /tmp/scene "$side" || rc=$?
     rm -rf "$dir/box.tmp"; docker cp -q "$c:/tmp/scene/box" "$dir/box.tmp" 2>/dev/null || info "scene: the run wrote nothing to pull"
     if [ -d "$dir/box.tmp" ]; then
       find "$dir/box.tmp" -type l -print -delete | sed 's/^/box: removed a link the box made: /' >&2
@@ -544,6 +568,11 @@ cmd_doctor() {
     ok "plugin: linked from /opt/herdr-nvim"
   else
     fail "plugin: not linked/enabled. Relink by running: box exec $item -- box-start"
+  fi
+  if docker exec "$c" env DISPLAY=:9 xdpyinfo >/dev/null 2>&1; then
+    ok "X display :9 (the app side): up"
+  else
+    fail "X display :9 (the app side): down (see /tmp/xvfb.log in the box). Recreate: box reset $item"
   fi
   if docker exec "$c" curl -fsS http://127.0.0.1:4141/health >/dev/null 2>&1; then
     ok "mock LLM: healthy"
@@ -648,6 +677,7 @@ case "$sub" in
   test) cmd_test "$@";;
   typecheck) cmd_typecheck "$@";;
   scene) cmd_scene "$@";;
+  sides) cmd_sides;;
   doctor) cmd_doctor "$@";;
   scenario) cmd_scenario "$@";;
   exec) cmd_exec "$@";;

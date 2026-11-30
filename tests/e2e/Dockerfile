@@ -10,7 +10,8 @@
 #
 # Build contexts:
 #   .    = tests/e2e (this directory)
-#   src  = a herdr-nvim checkout (only Cargo.toml + Cargo.lock are read)
+#   src  = a herdr-nvim checkout (Cargo.toml + Cargo.lock, and herdr-app/e2e's
+#          lib.sh and probe.py for the app side)
 
 ARG RUST_IMAGE=rust:1-bookworm
 
@@ -95,12 +96,36 @@ RUN case "$TARGETARCH" in arm64) a=aarch64;; amd64) a=x86_64;; esac \
  && chmod +x /home/box/.local/bin/herdr && /home/box/.local/bin/herdr --version
 ENV PATH=/home/box/.local/bin:/opt/box/bin:$PATH
 
+# ---------------------------------------------------------------- the Herdr app (the app side)
+# The Herdr desktop app's Linux release and herdr-core, on a private virtual X
+# display (Xvfb, started by box-init). Xvfb + xdotool + python3-xlib: the
+# display and real X input (XTest). Mesa: software Vulkan/GL (the app renders
+# on the CPU). librsvg + imagemagick: the cursor drawn on the clip's frames.
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      xvfb xauth x11-utils xdotool python3 python3-xlib librsvg2-bin imagemagick \
+      mesa-vulkan-drivers libvulkan1 libegl1 libgl1-mesa-dri \
+      libxcb1 libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libfontconfig1 libfreetype6 \
+ && rm -rf /var/lib/apt/lists/*
+ARG HERDR_APP=0.1.18
+ARG HERDR_CORE=0.1.22
+RUN case "$TARGETARCH" in arm64) a=aarch64;; amd64) a=x86_64;; esac \
+ && mkdir -p /opt/herdr \
+ && curl -fsSL "https://releases.herdr.dev/app/${HERDR_APP}/herdr-app-linux-${a}.tar.gz" | tar xz -C /opt/herdr \
+ && curl -fsSL "https://releases.herdr.dev/core/${HERDR_CORE}/herdr-core-linux-${a}.tar.gz" | tar xz -C /opt/herdr \
+ && ln -s /opt/herdr/herdr-app/herdr-app /usr/local/bin/herdr-app \
+ && ln -s /opt/herdr/herdr-core /usr/local/bin/herdr-core && ln -s /opt/herdr/herdr-core /usr/local/bin/hc \
+ && herdr-app --version && hc --version
+USER box
+
 # rustfmt for `box typecheck` (CI's `cargo fmt --check`). Late, so adding it
 # reuses the slow layers above.
 RUN rustup component add rustfmt && cargo fmt --version
 
 # ---------------------------------------------------------------- box runtime
 COPY --chown=box:box image/ /opt/box/
+# The app side's readers, shared with the macOS run (bin/app sources them).
+COPY --from=src --chown=box:box herdr-app/e2e/lib.sh herdr-app/e2e/probe.py /opt/box/app/e2e/
 RUN /opt/box/bin/box-seed
 
 # ---------------------------------------------------------------- pi (LAST)
