@@ -7,12 +7,23 @@ local ui = require("herdr-nvim.ui")
 
 M.config = { prefix = "<leader>a", keymaps = true, clear_after_send = true }
 
+-- Callback of each default keymap this plugin set, by mode and keys. setup()
+-- can run more than once (the sidebar daemon calls it again after the user's
+-- config did, #49): a map that is still ours is replaced quietly, while any
+-- other map on those keys belongs to the user and is left alone.
+local own_maps = {}
+
 local function map(mode, lhs, rhs, desc)
-  if vim.fn.maparg(vim.api.nvim_replace_termcodes(lhs, true, true, true), mode) ~= "" then
+  local keys = vim.api.nvim_replace_termcodes(lhs, true, true, true)
+  local id = mode .. keys
+  local existing = vim.fn.maparg(keys, mode, false, true)
+  local ours = own_maps[id] ~= nil and existing.callback == own_maps[id]
+  if not vim.tbl_isempty(existing) and not ours then
     vim.notify("herdr-nvim: not overriding existing map " .. lhs, vim.log.levels.WARN)
     return
   end
   vim.keymap.set(mode, lhs, rhs, { desc = desc })
+  own_maps[id] = rhs
 end
 
 function M.setup(config)
@@ -32,21 +43,29 @@ function M.setup(config)
     map("x", p .. "i", function() M.ref_selection() end, "herdr-nvim: reference selection at agent cursor")
     map("n", p .. "i", function() M.ref_line() end, "herdr-nvim: reference line at agent cursor")
   end
+  -- Only in an nvim herdr-nvim started for the Herdr desktop app.
+  if require("herdr-nvim.exec").is_app() then
+    require("herdr-nvim.app").setup()
+  end
 end
 
--- Range primitive behind comment_line(), comment_selection(), and :Herdr comment.
-function M.comment_range(start_line, end_line)
+-- Internal primitive behind comment_line(), comment_selection(), and :Herdr comment.
+-- span is { start_line = n, end_line = n, cols = { start_col, end_col }? }.
+local function comment_span(span)
   local bufnr = vim.api.nvim_get_current_buf()
   ui.input_comment(function(text)
-    local id = comments.add(bufnr, start_line, end_line, text)
+    local id = comments.add(bufnr, span, text)
     ui.decorate(id)
   end)
 end
 
+function M.comment_range(start_line, end_line)
+  comment_span({ start_line = start_line, end_line = end_line })
+end
+
 function M.comment_selection()
   vim.cmd([[execute "normal! \<esc>"]]) -- materialize '< '> marks
-  local s, e = ui.visual_range()
-  M.comment_range(s, e)
+  comment_span(ui.visual_region())
 end
 
 function M.comment_line()

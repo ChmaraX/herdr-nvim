@@ -146,14 +146,24 @@ fn parse_pane_scroll(value: &Value) -> Option<PaneScroll> {
     })
 }
 
-/// Pure: extract `result.pane.foreground_cwd` (required) plus the optional
-/// `agent_session` and `scroll` blocks from a single `pane get` response.
-/// Backs `pane_snapshot`, which folds what used to be two separate `pane get`
-/// subprocess spawns (`pane_cwd` + `agent_session`) -- profiled as a
-/// meaningful chunk of the pick-file action phase's latency -- into one.
+/// Pure: the pane's working directory from a `pane get` response: the
+/// foreground process's cwd, else the pane's own cwd. herdr omits
+/// `foreground_cwd` when it cannot resolve the foreground process directory
+/// (herdr 0.9.3 on Windows never sets it for agent panes).
+fn parse_pane_cwd(value: &Value) -> Result<PathBuf> {
+    let cwd = string_at(value, "/result/pane/foreground_cwd")
+        .or_else(|_| string_at(value, "/result/pane/cwd"))?;
+    Ok(PathBuf::from(cwd))
+}
+
+/// Pure: extract the pane cwd (required, see `parse_pane_cwd`) plus the
+/// optional `agent_session` and `scroll` blocks from a single `pane get`
+/// response. Backs `pane_snapshot`, which folds what used to be two separate
+/// `pane get` subprocess spawns (`pane_cwd` + `agent_session`) -- profiled as
+/// a meaningful chunk of the pick-file action phase's latency -- into one.
 fn parse_pane_snapshot(value: &Value) -> Result<PaneSnapshot> {
     Ok(PaneSnapshot {
-        cwd: PathBuf::from(string_at(value, "/result/pane/foreground_cwd")?),
+        cwd: parse_pane_cwd(value)?,
         agent_session: parse_agent_session(value),
         scroll: parse_pane_scroll(value),
     })
@@ -175,10 +185,42 @@ impl Dir {
     }
 }
 
+/// What both hosts answer: the agents, the tabs, and an agent pane's output
+/// and facts. The shared code (picker, daemon inventory and reaping) needs
+/// only these.
 pub trait Herdr {
+    /// Every live tab across all workspaces, with its workspace/tab names
+    /// (`herdr api snapshot`). Used by `daemon::registry::gc` to tell which
+    /// per-tab daemons are still live, and to name them.
+    fn tab_infos(&mut self) -> Result<Vec<TabInfo>>;
+    /// Read the pane's recent (unwrapped) output as plain text, newest lines
+    /// last. `lines` bounds how many trailing lines are returned.
+    fn read_pane(&mut self, pane: &str, lines: u32) -> Result<String>;
+    /// Agent panes in `workspace` (entries from `herdr agent list` that carry an
+    /// `agent` label and belong to `workspace`).
+    fn agents(&mut self, workspace: &str) -> Result<Vec<AgentInfo>>;
+    /// The pane's cwd, agent session, and scroll geometry together, from a
+    /// single `pane get` call. Prefer this over calling `pane_cwd` and
+    /// `agent_session` separately when both are needed (as the pick-file
+    /// action phase does) -- each of those is otherwise its own `pane get`
+    /// subprocess spawn against the exact same underlying data. `open-link`
+    /// only ever needs the cwd, so it keeps using `pane_cwd` alone.
+    fn pane_snapshot(&mut self, pane: &str) -> Result<PaneSnapshot>;
+}
+
+/// The Herdr TUI's pane surgery (`maneuver`, `doctor`, `open-link`): moving,
+/// parking and splitting panes. The app host has none of it (it splits a
+/// whole tab in one command, `app::sidebar`), so it never implements this.
+pub trait Layout: Herdr {
     fn pane_rects(&mut self, tab: &str) -> Result<Vec<PaneRect>>;
-    fn tab_of_pane(&mut self, pane: &str) -> Result<String>;
+    /// Unzoom `tab` if one of its panes is zoomed; a no-op otherwise. herdr
+    /// refuses every pane move into or out of a zoomed tab, so pane surgery
+    /// must run on an unzoomed one.
+    fn unzoom_tab(&mut self, tab: &str) -> Result<()>;
     fn create_tab(&mut self, workspace: &str) -> Result<(String, String)>;
+    /// Moves `pane` into `tab`. Fails if herdr refuses the move (it answers
+    /// `changed: false` with a `reason`, and exits 0), except when the pane is
+    /// already in `tab`: that counts as done, so replaying a move is safe.
     fn move_pane(
         &mut self,
         pane: &str,
@@ -212,25 +254,8 @@ pub trait Herdr {
     fn run_in_pane(&mut self, pane: &str, cmd: &str) -> Result<()>;
     fn close_pane(&mut self, pane: &str) -> Result<()>;
     fn pane_alive(&mut self, pane: &str) -> Result<bool>;
-    /// Every live tab across all workspaces, with its workspace/tab names
-    /// (`herdr api snapshot`). Used by `daemon::registry::gc` to tell which
-    /// per-tab daemons are still live, and to name them.
-    fn tab_infos(&mut self) -> Result<Vec<TabInfo>>;
-    /// Read the pane's recent (unwrapped) output as plain text, newest lines
-    /// last. `lines` bounds how many trailing lines are returned.
-    fn read_pane(&mut self, pane: &str, lines: u32) -> Result<String>;
     /// The pane's foreground working directory (used to resolve relative paths).
     fn pane_cwd(&mut self, pane: &str) -> Result<PathBuf>;
-    /// Agent panes in `workspace` (entries from `herdr agent list` that carry an
-    /// `agent` label and belong to `workspace`).
-    fn agents(&mut self, workspace: &str) -> Result<Vec<AgentInfo>>;
-    /// The pane's cwd, agent session, and scroll geometry together, from a
-    /// single `pane get` call. Prefer this over calling `pane_cwd` and
-    /// `agent_session` separately when both are needed (as the pick-file
-    /// action phase does) -- each of those is otherwise its own `pane get`
-    /// subprocess spawn against the exact same underlying data. `open-link`
-    /// only ever needs the cwd, so it keeps using `pane_cwd` alone.
-    fn pane_snapshot(&mut self, pane: &str) -> Result<PaneSnapshot>;
 }
 
 pub struct CliHerdr;
@@ -275,6 +300,15 @@ impl CliHerdr {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
+    /// Any live pane of `tab`: `pane layout` and `pane zoom` act on a pane's
+    /// tab, not on a tab id.
+    fn pane_in_tab(tab: &str) -> Result<String> {
+        Self::panes()?
+            .into_iter()
+            .find_map(|(pane, pane_tab)| (pane_tab == tab).then_some(pane))
+            .with_context(|| format!("tab {tab} has no live panes"))
+    }
+
     fn panes() -> Result<Vec<(String, String)>> {
         let value = Self::run(&args(&["pane", "list"]))?;
         let panes = value
@@ -295,18 +329,71 @@ impl CliHerdr {
 }
 
 impl Herdr for CliHerdr {
+    fn tab_infos(&mut self) -> Result<Vec<TabInfo>> {
+        parse_tab_infos(&Self::run(&args(&["api", "snapshot"]))?)
+    }
+    fn read_pane(&mut self, pane: &str, lines: u32) -> Result<String> {
+        Self::run_text(&args(&[
+            "pane",
+            "read",
+            pane,
+            "--source",
+            "recent-unwrapped",
+            "--lines",
+            &lines.to_string(),
+            "--format",
+            "text",
+        ]))
+    }
+    fn pane_snapshot(&mut self, pane: &str) -> Result<PaneSnapshot> {
+        let value = Self::run(&args(&["pane", "get", pane]))?;
+        parse_pane_snapshot(&value)
+    }
+    fn agents(&mut self, workspace: &str) -> Result<Vec<AgentInfo>> {
+        let value = Self::run(&args(&["agent", "list"]))?;
+        let agents = value
+            .pointer("/result/agents")
+            .and_then(Value::as_array)
+            .context("herdr agent list response missing result.agents array")?;
+        agents
+            .iter()
+            // Only entries that actually carry an `agent` label are agents;
+            // herdr also reports bare/undetected panes here (no `agent` field).
+            .filter(|agent| agent.get("agent").and_then(Value::as_str).is_some())
+            .filter(|agent| {
+                agent.pointer("/workspace_id").and_then(Value::as_str) == Some(workspace)
+            })
+            .map(|agent| {
+                Ok(AgentInfo {
+                    pane_id: string_at(agent, "/pane_id")?.to_owned(),
+                    tab_id: agent
+                        .pointer("/tab_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    focused: agent
+                        .get("focused")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                })
+            })
+            .collect()
+    }
+}
+
+impl Layout for CliHerdr {
     fn pane_rects(&mut self, tab: &str) -> Result<Vec<PaneRect>> {
-        let pane = Self::panes()?
-            .into_iter()
-            .find_map(|(pane, pane_tab)| (pane_tab == tab).then_some(pane))
-            .with_context(|| format!("tab {tab} has no live panes"))?;
+        let pane = Self::pane_in_tab(tab)?;
         let value = Self::run(&args(&["pane", "layout", "--pane", &pane]))?;
         parse_pane_rects_value(&value)
     }
 
-    fn tab_of_pane(&mut self, pane: &str) -> Result<String> {
-        let value = Self::run(&args(&["pane", "get", pane]))?;
-        Ok(string_at(&value, "/result/pane/tab_id")?.to_owned())
+    fn unzoom_tab(&mut self, tab: &str) -> Result<()> {
+        // `--off` on any pane of the tab clears the tab's zoom, whichever pane
+        // holds it, and changes nothing on an unzoomed tab.
+        let pane = Self::pane_in_tab(tab)?;
+        Self::run(&args(&["pane", "zoom", "--pane", &pane, "--off"]))?;
+        Ok(())
     }
 
     fn create_tab(&mut self, workspace: &str) -> Result<(String, String)> {
@@ -348,8 +435,8 @@ impl Herdr for CliHerdr {
             command.extend(args(&["--ratio", &ratio.to_string()]));
         }
         command.push(if focus { "--focus" } else { "--no-focus" }.to_owned());
-        Self::run(&command)?;
-        Ok(())
+        check_move_result(&Self::run(&command)?)
+            .with_context(|| format!("herdr {} was refused", command.join(" ")))
     }
 
     fn split_pane(&mut self, pane: &str, dir: Dir, ratio: f64, focus: bool) -> Result<String> {
@@ -442,69 +529,13 @@ impl Herdr for CliHerdr {
             .any(|(pane_id, _tab_id)| pane_id == pane))
     }
 
-    fn tab_infos(&mut self) -> Result<Vec<TabInfo>> {
-        parse_tab_infos(&Self::run(&args(&["api", "snapshot"]))?)
-    }
-
-    fn read_pane(&mut self, pane: &str, lines: u32) -> Result<String> {
-        Self::run_text(&args(&[
-            "pane",
-            "read",
-            pane,
-            "--source",
-            "recent-unwrapped",
-            "--lines",
-            &lines.to_string(),
-            "--format",
-            "text",
-        ]))
-    }
-
     fn pane_cwd(&mut self, pane: &str) -> Result<PathBuf> {
         let value = Self::run(&args(&["pane", "get", pane]))?;
-        Ok(PathBuf::from(string_at(
-            &value,
-            "/result/pane/foreground_cwd",
-        )?))
-    }
-
-    fn pane_snapshot(&mut self, pane: &str) -> Result<PaneSnapshot> {
-        let value = Self::run(&args(&["pane", "get", pane]))?;
-        parse_pane_snapshot(&value)
-    }
-
-    fn agents(&mut self, workspace: &str) -> Result<Vec<AgentInfo>> {
-        let value = Self::run(&args(&["agent", "list"]))?;
-        let agents = value
-            .pointer("/result/agents")
-            .and_then(Value::as_array)
-            .context("herdr agent list response missing result.agents array")?;
-        agents
-            .iter()
-            // Only entries that actually carry an `agent` label are agents;
-            // herdr also reports bare/undetected panes here (no `agent` field).
-            .filter(|agent| agent.get("agent").and_then(Value::as_str).is_some())
-            .filter(|agent| {
-                agent.pointer("/workspace_id").and_then(Value::as_str) == Some(workspace)
-            })
-            .map(|agent| {
-                Ok(AgentInfo {
-                    pane_id: string_at(agent, "/pane_id")?.to_owned(),
-                    tab_id: agent
-                        .pointer("/tab_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned(),
-                    focused: agent
-                        .get("focused")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                })
-            })
-            .collect()
+        parse_pane_cwd(&value)
     }
 }
 
+#[cfg(test)]
 pub fn parse_pane_rects(json: &str) -> Result<Vec<PaneRect>> {
     let value: Value = serde_json::from_str(json).context("invalid pane layout JSON")?;
     parse_pane_rects_value(&value)
@@ -539,6 +570,22 @@ fn parse_pane_rects_value(value: &Value) -> Result<Vec<PaneRect>> {
         .collect()
 }
 
+/// A `pane move` reply that exits 0 can still be a refusal: `changed: false`
+/// with a `reason` such as `zoomed_tab`. `same_tab` means the pane already is
+/// in the target tab, which is what the caller wanted.
+fn check_move_result(value: &Value) -> Result<()> {
+    let Some(result) = value.pointer("/result/move_result") else {
+        return Ok(());
+    };
+    if result.get("changed").and_then(Value::as_bool) != Some(false) {
+        return Ok(());
+    }
+    match result.get("reason").and_then(Value::as_str) {
+        Some("same_tab") => Ok(()),
+        reason => bail!("pane not moved: {}", reason.unwrap_or("no reason given")),
+    }
+}
+
 fn args(values: &[&str]) -> Vec<String> {
     values.iter().map(|value| (*value).to_owned()).collect()
 }
@@ -568,7 +615,6 @@ use std::collections::VecDeque;
 pub struct MockHerdr {
     pub ops: Vec<String>,
     pub pane_rects_results: VecDeque<Result<Vec<PaneRect>>>,
-    pub tab_of_pane_results: VecDeque<Result<String>>,
     pub create_tab_results: VecDeque<Result<(String, String)>>,
     pub split_pane_results: VecDeque<Result<String>>,
     pub pane_alive_results: VecDeque<Result<bool>>,
@@ -603,14 +649,34 @@ impl MockHerdr {
 
 #[cfg(test)]
 impl Herdr for MockHerdr {
+    fn tab_infos(&mut self) -> Result<Vec<TabInfo>> {
+        self.ops.push("tab_infos".to_owned());
+        Self::next(&mut self.tab_infos_results, "tab_infos")
+    }
+    fn read_pane(&mut self, pane: &str, lines: u32) -> Result<String> {
+        self.ops.push(format!("read_pane {pane} {lines}"));
+        Self::next(&mut self.read_pane_results, "read_pane")
+    }
+    fn agents(&mut self, workspace: &str) -> Result<Vec<AgentInfo>> {
+        self.ops.push(format!("agents {workspace}"));
+        Self::next(&mut self.agents_results, "agents")
+    }
+    fn pane_snapshot(&mut self, pane: &str) -> Result<PaneSnapshot> {
+        self.ops.push(format!("pane_snapshot {pane}"));
+        Self::next(&mut self.pane_snapshot_results, "pane_snapshot")
+    }
+}
+
+#[cfg(test)]
+impl Layout for MockHerdr {
     fn pane_rects(&mut self, tab: &str) -> Result<Vec<PaneRect>> {
         self.ops.push(format!("rects {tab}"));
         Self::next(&mut self.pane_rects_results, "pane_rects")
     }
 
-    fn tab_of_pane(&mut self, pane: &str) -> Result<String> {
-        self.ops.push(format!("tab_of {pane}"));
-        Self::next(&mut self.tab_of_pane_results, "tab_of_pane")
+    fn unzoom_tab(&mut self, tab: &str) -> Result<()> {
+        self.ops.push(format!("unzoom {tab}"));
+        Ok(())
     }
 
     fn create_tab(&mut self, workspace: &str) -> Result<(String, String)> {
@@ -685,29 +751,9 @@ impl Herdr for MockHerdr {
         Self::next(&mut self.pane_alive_results, "pane_alive")
     }
 
-    fn tab_infos(&mut self) -> Result<Vec<TabInfo>> {
-        self.ops.push("tab_infos".to_owned());
-        Self::next(&mut self.tab_infos_results, "tab_infos")
-    }
-
-    fn read_pane(&mut self, pane: &str, lines: u32) -> Result<String> {
-        self.ops.push(format!("read_pane {pane} {lines}"));
-        Self::next(&mut self.read_pane_results, "read_pane")
-    }
-
     fn pane_cwd(&mut self, pane: &str) -> Result<PathBuf> {
         self.ops.push(format!("pane_cwd {pane}"));
         Self::next(&mut self.pane_cwd_results, "pane_cwd")
-    }
-
-    fn agents(&mut self, workspace: &str) -> Result<Vec<AgentInfo>> {
-        self.ops.push(format!("agents {workspace}"));
-        Self::next(&mut self.agents_results, "agents")
-    }
-
-    fn pane_snapshot(&mut self, pane: &str) -> Result<PaneSnapshot> {
-        self.ops.push(format!("pane_snapshot {pane}"));
-        Self::next(&mut self.pane_snapshot_results, "pane_snapshot")
     }
 }
 
@@ -768,6 +814,7 @@ mod tests {
         let json = include_str!("../tests/fixtures/pane_get_with_session.json");
         let value: Value = serde_json::from_str(json).unwrap();
         let snapshot = parse_pane_snapshot(&value).unwrap();
+        // `foreground_cwd` wins over the pane's own `cwd` (`/home/u`).
         assert_eq!(snapshot.cwd, PathBuf::from("/repo"));
         assert_eq!(snapshot.agent_session.unwrap().agent, "pi");
         assert_eq!(
@@ -787,6 +834,15 @@ mod tests {
         assert_eq!(snapshot.cwd, PathBuf::from("/repo"));
         assert!(snapshot.agent_session.is_none());
         assert!(snapshot.scroll.is_none());
+    }
+
+    #[test]
+    fn pane_snapshot_falls_back_to_pane_cwd_without_foreground_cwd() {
+        // herdr on Windows omits `foreground_cwd` for agent panes (#52).
+        let json = include_str!("../tests/fixtures/pane_get_without_foreground_cwd.json");
+        let value: Value = serde_json::from_str(json).unwrap();
+        let snapshot = parse_pane_snapshot(&value).unwrap();
+        assert_eq!(snapshot.cwd, PathBuf::from("/repo"));
     }
 
     #[test]
@@ -816,6 +872,18 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// herdr answers a refused `pane move` with exit 0 (#88); only `same_tab`
+    /// (the pane is already there) may pass as done.
+    #[test]
+    fn move_result_refusals_are_errors_except_same_tab() {
+        let reply = |changed: bool, reason: Option<&str>| serde_json::json!({"result": {"move_result": {"changed": changed, "reason": reason}}});
+        let refused = check_move_result(&reply(false, Some("zoomed_tab"))).unwrap_err();
+        assert!(refused.to_string().contains("zoomed_tab"), "{refused}");
+        assert!(check_move_result(&reply(false, None)).is_err());
+        assert!(check_move_result(&reply(false, Some("same_tab"))).is_ok());
+        assert!(check_move_result(&reply(true, None)).is_ok());
     }
 
     #[test]

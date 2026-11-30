@@ -10,6 +10,37 @@ T.test("init: setup creates guarded keymaps", function()
   vim.keymap.del("n", " ac")
 end)
 
+-- Issue #49: the sidebar daemon calls setup() again after the user's config
+-- already did; the second call must not warn about the plugin's own keymaps.
+T.test("init: calling setup() again does not warn about its own keymaps", function()
+  local saved_config, orig_notify = vim.deepcopy(hn.config), vim.notify
+  vim.g.mapleader = " "
+  local warns = {}
+  vim.notify = function(msg, level) if level == vim.log.levels.WARN then table.insert(warns, msg) end end
+  hn.setup({ prefix = "<leader>h" }) -- the user's config (e.g. lazy.nvim opts)
+  hn.setup() -- the sidebar daemon's VimEnter setup()
+  vim.notify = orig_notify
+  hn.config = saved_config
+  T.eq(warns, {})
+  T.eq(vim.fn.maparg(" hl", "n", false, true).desc, "herdr-nvim: list comments")
+  T.eq(vim.fn.maparg(" hc", "x", false, true).desc, "herdr-nvim: comment selection")
+end)
+
+T.test("init: calling setup() again keeps a map the user set after the first call", function()
+  local saved_config, orig_notify = vim.deepcopy(hn.config), vim.notify
+  vim.g.mapleader = " "
+  hn.setup({ prefix = "<leader>u" })
+  vim.keymap.set("n", " ul", "<cmd>echo 'user owns this'<cr>") -- user remaps after setup
+  local warns = {}
+  vim.notify = function(msg, level) if level == vim.log.levels.WARN then table.insert(warns, msg) end end
+  hn.setup()
+  vim.notify = orig_notify
+  hn.config = saved_config
+  T.ok(vim.fn.maparg(" ul", "n"):match("user owns this"), "must not clobber user map")
+  T.eq(warns, { "herdr-nvim: not overriding existing map <leader>ul" })
+  vim.keymap.del("n", " ul")
+end)
+
 T.test("init: comment_line adds a decorated comment via stubbed input", function()
   comments.clear()
   local ui = require("herdr-nvim.ui")
@@ -24,6 +55,23 @@ T.test("init: comment_line adds a decorated comment via stubbed input", function
   local l = comments.list()
   T.eq(#l, 1)
   T.eq({ l[1].start_line, l[1].text }, { 2, "stub comment" })
+end)
+
+T.test("init: comment_range keeps the public line-range API", function()
+  comments.clear()
+  local ui = require("herdr-nvim.ui")
+  local orig = ui.input_comment
+  ui.input_comment = function(cb) cb("stub range") end
+  local b = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_lines(b, 0, -1, false, { "one", "two", "three", "four" })
+  vim.api.nvim_set_current_buf(b)
+  hn.comment_range(2, 3)
+  ui.input_comment = orig
+  local l = comments.list()
+  T.eq(#l, 1)
+  T.eq({ l[1].start_line, l[1].end_line, l[1].text }, { 2, 3, "stub range" })
+  T.eq(l[1].cols, nil)
+  T.eq(comments.snippet(l[1].id), { "two", "three" })
 end)
 
 T.test("init: comment_selection uses the visual marks", function()
@@ -63,7 +111,7 @@ T.test("init: edit_comment updates text and refreshes its callout", function()
   local ui = require("herdr-nvim.ui")
   local b = vim.api.nvim_create_buf(false, true)
   vim.api.nvim_buf_set_lines(b, 0, -1, false, { "alpha" })
-  local id = comments.add(b, 1, 1, "old text")
+  local id = comments.add(b, { start_line = 1, end_line = 1 }, "old text")
   ui.decorate(id)
   local c = comments.get(id)
 
@@ -95,7 +143,7 @@ T.test("init: send_all formats, dispatches, clears", function()
   local b = vim.api.nvim_create_buf(false, true)
   vim.api.nvim_buf_set_lines(b, 0, -1, false, { "alpha" })
   vim.api.nvim_buf_set_name(b, "/tmp/hn-send.lua")
-  comments.add(b, 1, 1, "check this")
+  comments.add(b, { start_line = 1, end_line = 1 }, "check this")
 
   local ui = require("herdr-nvim.ui")
   local dispatch = require("herdr-nvim.dispatch")
@@ -122,7 +170,7 @@ T.test("init: send_all warns once when the resolved agent is working", function(
   local b = vim.api.nvim_create_buf(false, true)
   vim.api.nvim_buf_set_lines(b, 0, -1, false, { "alpha" })
   vim.api.nvim_buf_set_name(b, "/tmp/hn-send-working.lua")
-  comments.add(b, 1, 1, "check this")
+  comments.add(b, { start_line = 1, end_line = 1 }, "check this")
 
   local ui = require("herdr-nvim.ui")
   local dispatch = require("herdr-nvim.dispatch")
@@ -146,7 +194,7 @@ T.test("init: send_all shows the picker when agents are ambiguous", function()
   local b = vim.api.nvim_create_buf(false, true)
   vim.api.nvim_buf_set_lines(b, 0, -1, false, { "alpha" })
   vim.api.nvim_buf_set_name(b, "/tmp/hn-send-multi.lua")
-  comments.add(b, 1, 1, "check this")
+  comments.add(b, { start_line = 1, end_line = 1 }, "check this")
 
   local ui = require("herdr-nvim.ui")
   local dispatch = require("herdr-nvim.dispatch")
@@ -177,7 +225,7 @@ T.test("init: send_all skips the picker for a lone agent", function()
   local b = vim.api.nvim_create_buf(false, true)
   vim.api.nvim_buf_set_lines(b, 0, -1, false, { "alpha" })
   vim.api.nvim_buf_set_name(b, "/tmp/hn-send-solo.lua")
-  comments.add(b, 1, 1, "check this")
+  comments.add(b, { start_line = 1, end_line = 1 }, "check this")
 
   local ui = require("herdr-nvim.ui")
   local dispatch = require("herdr-nvim.dispatch")
@@ -200,7 +248,7 @@ T.test("init: send_all retains comments when dispatch.send fails", function()
   local b = vim.api.nvim_create_buf(false, true)
   vim.api.nvim_buf_set_lines(b, 0, -1, false, { "alpha" })
   vim.api.nvim_buf_set_name(b, "/tmp/hn-send-fail.lua")
-  comments.add(b, 1, 1, "check this")
+  comments.add(b, { start_line = 1, end_line = 1 }, "check this")
 
   local ui = require("herdr-nvim.ui")
   local dispatch = require("herdr-nvim.dispatch")
@@ -221,8 +269,8 @@ T.test("init: statusline reflects pending comment count", function()
   T.eq(hn.statusline(), "")
   local b = vim.api.nvim_create_buf(false, true)
   vim.api.nvim_buf_set_lines(b, 0, -1, false, { "x" })
-  comments.add(b, 1, 1, "a")
-  comments.add(b, 1, 1, "b")
+  comments.add(b, { start_line = 1, end_line = 1 }, "a")
+  comments.add(b, { start_line = 1, end_line = 1 }, "b")
   T.eq(hn.statusline(), "● 2")
 end)
 
@@ -232,7 +280,7 @@ T.test("init: ref_range sends a bare citation, never submits, keeps comments", f
   vim.api.nvim_buf_set_lines(b, 0, -1, false, { "a", "b", "c", "d" })
   vim.api.nvim_buf_set_name(b, "/repo/lua/hn-ref.lua")
   vim.api.nvim_set_current_buf(b)
-  comments.add(b, 1, 1, "keep me")
+  comments.add(b, { start_line = 1, end_line = 1 }, "keep me")
 
   local ui = require("herdr-nvim.ui")
   local dispatch = require("herdr-nvim.dispatch")

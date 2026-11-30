@@ -149,13 +149,22 @@ pub fn fuzzy_match(hay: &str, needle: &str) -> Option<(i32, Vec<(usize, usize)>)
 /// `~`-shortened if inside `home`, else absolute. No width handling -- the
 /// renderer ellipsizes the directory prefix to fit. Pure, unit tested.
 pub fn display_path(path: &str, cwd: &str, home: Option<&str>) -> String {
-    if let Some(rest) = path.strip_prefix(&format!("{cwd}/")) {
+    if let Some(rest) = strip_dir_prefix(path, cwd) {
         rest.to_owned()
-    } else if let Some(rest) = home.and_then(|h| path.strip_prefix(&format!("{h}/"))) {
+    } else if let Some(rest) = home.and_then(|h| strip_dir_prefix(path, h)) {
         format!("~/{rest}")
     } else {
         path.to_owned()
     }
+}
+
+/// `path` with the `dir` prefix and the separator after it removed, or `None`
+/// if `path` is not inside `dir`. Accepts either separator after `dir`, so a
+/// Windows path (`F:\repo\src\main.rs`) shortens against a cwd/home that
+/// herdr reports with backslashes just like a POSIX one does with `/`.
+fn strip_dir_prefix<'a>(path: &'a str, dir: &str) -> Option<&'a str> {
+    let rest = path.strip_prefix(dir)?;
+    rest.strip_prefix('/').or_else(|| rest.strip_prefix('\\'))
 }
 
 /// Shorten a directory `prefix` (the part before the filename) to at most
@@ -325,7 +334,7 @@ pub fn picker_cmd() -> Result<()> {
     let mut handoff: Handoff =
         serde_json::from_str(&raw).with_context(|| format!("parsing handoff {handoff_path}"))?;
 
-    let home = std::env::var("HOME").ok();
+    let home = crate::home::home_dir().map(|home| home.to_string_lossy().into_owned());
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -483,7 +492,25 @@ const LIST_TOP: u16 = 3;
 /// chrome is subtracted (Herdr's popup draws the surrounding frame and title,
 /// so the picker itself is borderless).
 fn viewport_rows(rows: u16) -> usize {
-    (rows.saturating_sub(CHROME_ROWS)).max(1) as usize
+    // In the app: no hint line, its bottom pad, nor the top pad.
+    let chrome = if hint_line() {
+        CHROME_ROWS
+    } else {
+        CHROME_ROWS - 3
+    };
+    (rows.saturating_sub(chrome)).max(1) as usize
+}
+
+/// The blank row above the query: inside the TUI's popup frame, not under the
+/// app dialog's title bar.
+fn top_pad() -> u16 {
+    u16::from(hint_line())
+}
+
+/// Whether the picker draws its own key hints: not in the Herdr app, whose
+/// dialog shows them as keycaps in its title bar (`pick.js` `PickBar`).
+fn hint_line() -> bool {
+    std::env::var("HERDR_NVIM_HOST").map_or(true, |host| host.trim() != "app")
 }
 
 /// One styled run of text in the right-hand metadata cluster.
@@ -527,7 +554,7 @@ fn render(
     let prompt = format!("› {query}");
     queue!(
         out,
-        MoveTo(PAD_X, 1),
+        MoveTo(PAD_X, top_pad()),
         SetForegroundColor(AMBER),
         Print("› "),
         ResetColor,
@@ -538,7 +565,7 @@ fn render(
     if count_col > prompt.chars().count() + PAD_X as usize {
         queue!(
             out,
-            MoveTo(count_col as u16, 1),
+            MoveTo(count_col as u16, top_pad()),
             SetAttribute(Attribute::Dim),
             Print(&count),
             SetAttribute(Attribute::Reset)
@@ -550,7 +577,7 @@ fn render(
     let viewport = viewport_rows(rows);
     let (first, count_rows) = scroll_window(cursor, visible.len(), viewport);
     for screen in 0..viewport {
-        let row = LIST_TOP + screen as u16;
+        let row = LIST_TOP - 1 + top_pad() + screen as u16;
         if screen < count_rows {
             let m = &visible[first + screen];
             queue!(out, MoveTo(PAD_X, row)).context("row move")?;
@@ -567,15 +594,17 @@ fn render(
     }
 
     // Keybind hint on the second-to-last row (one blank bottom-pad row below).
-    let hint = "↑↓ move  ⏎ open  ^u clear  esc close";
-    queue!(
-        out,
-        MoveTo(PAD_X, rows.saturating_sub(2)),
-        SetAttribute(Attribute::Dim),
-        Print(hint),
-        SetAttribute(Attribute::Reset)
-    )
-    .context("hint line")?;
+    if hint_line() {
+        let hint = "↑↓ move  ⏎ open  ^u clear  esc close";
+        queue!(
+            out,
+            MoveTo(PAD_X, rows.saturating_sub(2)),
+            SetAttribute(Attribute::Dim),
+            Print(hint),
+            SetAttribute(Attribute::Reset)
+        )
+        .context("hint line")?;
+    }
 
     out.flush().context("flushing overlay")?;
     Ok(())
@@ -759,9 +788,13 @@ fn spawn_finish(handoff_path: &str) -> Result<()> {
         .arg(handoff_path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    crate::daemon::detach_command(&mut command);
-    command.spawn().context("spawning finisher")?;
+        .stderr(crate::state::finisher_log())
+        // The picker's terminal ends right after this; inside the Herdr app
+        // herdr-core ends whatever still runs in that terminal's scope, so
+        // the finisher must not carry it.
+        .env_remove("HC_TERMINAL_ID")
+        .env_remove("HC_SCOPE");
+    crate::daemon::spawn_detached(&mut command).context("spawning finisher")?;
     Ok(())
 }
 
@@ -888,6 +921,23 @@ mod tests {
         assert_eq!(
             display_path("/home/u/.config/foo.toml", "/repo", Some("/home/u")),
             "~/.config/foo.toml"
+        );
+    }
+
+    #[test]
+    fn display_path_accepts_backslash_separators() {
+        assert_eq!(
+            display_path(r"F:\repo\src\main.rs", r"F:\repo", Some(r"C:\Users\u")),
+            r"src\main.rs"
+        );
+        assert_eq!(
+            display_path(r"C:\Users\u\AppData\x.py", r"F:\repo", Some(r"C:\Users\u")),
+            r"~/AppData\x.py"
+        );
+        // `F:\repo2\...` is not inside `F:\repo`.
+        assert_eq!(
+            display_path(r"F:\repo2\a.rs", r"F:\repo", None),
+            r"F:\repo2\a.rs"
         );
     }
 

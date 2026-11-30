@@ -1,5 +1,57 @@
 # Changelog
 
+## [1.3.1](https://github.com/ChmaraX/herdr-nvim/compare/v1.3.0...v1.3.1) (2026-11-06)
+
+
+### Bug Fixes
+
+* **release:** build the Apple Silicon binary on macos-15 ([#70](https://github.com/ChmaraX/herdr-nvim/issues/70)) ([9228fe3](https://github.com/ChmaraX/herdr-nvim/commit/9228fe318cd0e4a9098813b8910efa14737e643c))
+
+## [1.3.0](https://github.com/ChmaraX/herdr-nvim/compare/v1.2.3...v1.3.0) (2026-11-06)
+
+
+### Features
+
+* herdr desktop app support ([#68](https://github.com/ChmaraX/herdr-nvim/issues/68)) ([ae800f9](https://github.com/ChmaraX/herdr-nvim/commit/ae800f93ed30afde0a7f068b7efb6b57437f1925))
+
+## [1.2.3](https://github.com/ChmaraX/herdr-nvim/compare/v1.2.2...v1.2.3) (2026-11-05)
+
+
+### Bug Fixes
+
+* **daemon:** stop hanging when a tab's nvim daemon stops answering ([#63](https://github.com/ChmaraX/herdr-nvim/issues/63)) ([26cd43e](https://github.com/ChmaraX/herdr-nvim/commit/26cd43e38126be8012b59f95fd41ef33574d0d08))
+* **path:** find a Homebrew-installed nvim on Linux ([#65](https://github.com/ChmaraX/herdr-nvim/issues/65)) ([dc2796a](https://github.com/ChmaraX/herdr-nvim/commit/dc2796a0579a7aff6dc5224d951caaa303e08bea))
+* **sidebar:** say why nvim did not start, in the pane ([#66](https://github.com/ChmaraX/herdr-nvim/issues/66)) ([8809489](https://github.com/ChmaraX/herdr-nvim/commit/8809489e63e239d03be35a3cdfa578e52edc790a))
+
+## [1.2.2](https://github.com/ChmaraX/herdr-nvim/compare/v1.2.1...v1.2.2) (2026-10-20)
+
+
+### Bug Fixes
+
+* **ui:** keep comments working when a selection touches an empty line ([#59](https://github.com/ChmaraX/herdr-nvim/issues/59)) ([3ca8671](https://github.com/ChmaraX/herdr-nvim/commit/3ca867153baad10d658f731ad8dcdd1d4a1fc1c2))
+
+## [1.2.1](https://github.com/ChmaraX/herdr-nvim/compare/v1.2.0...v1.2.1) (2026-10-16)
+
+
+### Bug Fixes
+
+* **keymaps:** stop warning about our own maps when setup() runs again ([#54](https://github.com/ChmaraX/herdr-nvim/issues/54)) ([e1b53ef](https://github.com/ChmaraX/herdr-nvim/commit/e1b53ef3ed898b5e3c6ebf92547851a31619bbde))
+* **picker:** list each file once, however the agent spelled its path ([#57](https://github.com/ChmaraX/herdr-nvim/issues/57)) ([d0d0f6e](https://github.com/ChmaraX/herdr-nvim/commit/d0d0f6ee5c431ad2b2c45826ae8c1b875afde818))
+* **picker:** make pick-file work on Windows ([#55](https://github.com/ChmaraX/herdr-nvim/issues/55)) ([241a555](https://github.com/ChmaraX/herdr-nvim/commit/241a5556be97bf8a6a33114d54d504b6e469649c))
+
+## [1.2.0](https://github.com/ChmaraX/herdr-nvim/compare/v1.1.0...v1.2.0) (2026-10-08)
+
+
+### Features
+
+* **comments:** annotate a sub-line character range, not the whole line ([#46](https://github.com/ChmaraX/herdr-nvim/issues/46)) ([d64ae03](https://github.com/ChmaraX/herdr-nvim/commit/d64ae0389a34519896a154f9bd51bc6fb846ef0f))
+
+
+### Bug Fixes
+
+* **links:** stop file-path handler from grabbing web URLs ([#48](https://github.com/ChmaraX/herdr-nvim/issues/48)) ([02af7db](https://github.com/ChmaraX/herdr-nvim/commit/02af7db660f28faf08f775b179616958826e0230))
+* refresh sidebar pane identity on reopen ([#43](https://github.com/ChmaraX/herdr-nvim/issues/43)) ([e3019c8](https://github.com/ChmaraX/herdr-nvim/commit/e3019c8ad6c8fd871db6da8e394e106284bb360a))
+
 ## [1.1.0](https://github.com/ChmaraX/herdr-nvim/compare/v1.0.1...v1.1.0) (2026-09-25)
 
 

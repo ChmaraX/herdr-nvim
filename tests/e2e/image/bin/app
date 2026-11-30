@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+# app: the box's private Herdr app (the app side) with herdr-nvim installed, and
+# the verbs a scene drives and reads it with. On PATH in the box.
+#
+# The Linux port of what herdr-app/e2e/run.sh and lib.sh do on macOS: a private
+# app home, core session, XDG and daemon dirs; the app on the box's own X
+# display (Xvfb :9, started here; it always draws, so no window placing and no
+# frame pump); herdr-nvim installed by the worktree's herdr-app/install.sh with
+# the binary box-start built; input through XTest (x11input.py) in place of
+# keys.py's Quartz events. Linux binds keys.json's `cmd-` to Super.
+#
+# `app up` / `app down`: box scene starts and ends one around every scene.
+set -euo pipefail
+DIR=/home/box/app   # this app's home, core, state, log; env: what the verbs source
+P=/opt/herdr-nvim   # the plugin root box-start assembled (the worktree + bin/)
+# x11input.py, record.py, cursors/, e2e/: beside bin/ (/opt/box in the image;
+# the calling checkout's copy in a scene, box-scene's dir)
+X=$(cd "$(dirname "$(readlink -f "$0")")/../app" && pwd)
+die() { echo "app: $*" >&2; exit 1; }
+
+display() { # the box's private X display (box-init starts Xvfb :9)
+  export DISPLAY=:9 XDG_RUNTIME_DIR=/tmp/xdg
+  unset WAYLAND_DISPLAY
+  xdpyinfo >/dev/null 2>&1 || die "no X display :9 (box-init starts it; see /tmp/xvfb.log)"
+}
+clean_env() { # nothing of the caller's Herdr reaches this app's calls
+  local v
+  for v in $(env | grep -oE '^(HERDR_[A-Z_]+|HC_[A-Z_]+)=' | tr -d =); do unset "$v"; done
+}
+live() { [ -f "$DIR/env" ] && . "$DIR/env" && kill -0 "$APP_PID" 2>/dev/null; }
+need_live() {
+  clean_env; display
+  live || die "no app (box scene starts one; by hand: app up)"
+}
+# herdr-app/e2e/lib.sh's readers (sidebar_of, sock_of, nvim_eval, preview_pane,
+# probe, enc, jget), from the checkout
+# that runs the box (box build; box scene copies its own), not the worktree under test.
+py=python3 here=$X/e2e app_bin=$(command -v herdr-app)
+. "$X/e2e/lib.sh"
+pyjson() { python3 -c "import json,sys; d=json.load(sys.stdin); $1" "${@:2}"; }
+
+help() {
+  cat <<'EOF'
+app: the box's Herdr app with herdr-nvim (one per scene; box scene starts and ends it)
+
+Read it
+  app status | ls                   herdr-app status | ls (JSON)
+  app tab                           the shown tab's id
+  app nvim [tab]                    the tab's nvim pane (its terminal), when one shows
+  app sock [tab]                    the tab's nvim daemon socket (waits up to 15 s)
+  app eval '<vim expr>' [tab]       the expression in the tab's nvim (nvim --remote-expr)
+  app preview [tab]                 the file the tab's preview shows (exit 1: no preview)
+  app panel                         the side panel: hidden, or its shown child (files)
+  app dialog                        exit 0 when a herdr-nvim card or dialog is open
+  app screen <terminal>             a terminal's text (hc read)
+  app until '<shell cond>' [secs]   poll until it holds (default 10 s), else exit 1
+  app shot <file.png>               the app's current frame
+  app log [lines]                   the app's log
+
+Drive it
+  app do <command> [args]           herdr-app do (mod.open:herdr-nvim is cmd-e,
+                                    herdr-nvim.reveal cmd-shift-e, herdr-nvim.pick cmd-o)
+  app space <folder> [name]         a new space on that folder, shown; prints its JSON
+  app files                         what the tab bar's Files button runs
+  app open <file>[:line]            open it in the shown tab's nvim (a click in the tree)
+  app swap [file]                   the pane header's Preview (file) / Source (no file)
+  app settings '<json>'             merge into settings.json and wait until the app has it
+  app hc <args...>                  hc on this app's core
+
+Input: real X events (XTest), in the Herdr window's pixels (Herdr's scripts/sandbox verbs)
+  app move x0 y0 x1 y1 [steps]      app click x y [button: 1 left, 3 right]
+  app drag x0 y0 x1 y1 [steps]      app scroll x y notches (+ up, - down)
+  app type <text>                   app key <keysym> [mods...]  (key e Super_L)
+  app hold|release <keysym>...      app sequence '<json>'  (one connection: hover survives)
+  app spec <keys.py spec>...        e2e/keys.py's specs (14:cmd is cmd-e)
+EOF
+}
+
+up() { # a fresh app with herdr-nvim installed from the plugin root
+  clean_env; display
+  live && die "an app is up already (app down first)"
+  [ -x "$P/bin/herdr-nvim" ] || die "no $P/bin/herdr-nvim (box-start builds it)"
+  rm -rf "$DIR"; mkdir -p "$DIR"/{home,state,config,data,run,nvstate,work}
+  export HERDR_APP_HOME="$DIR/home" HC_SESSION="hnv$$" XDG_STATE_HOME="$DIR/state" XDG_CONFIG_HOME="$DIR/config"
+  export XDG_DATA_HOME="$DIR/data" HERDR_NVIM_RUNTIME_DIR="$DIR/run" HERDR_NVIM_STATE_DIR="$DIR/nvstate"
+  export HERDR_APP_NO_SOUND=1 HERDR_TELEMETRY=0 DO_NOT_TRACK=1 HERDR_RELEASES_URL=http://127.0.0.1:9
+  unset VISUAL EDITOR
+  # As run.sh: welcomed, the main layout, no "Updated" toast; zoom 1 and a fixed window.
+  echo '{"frame.welcomed": true, "layout": "main"}' >"$HERDR_APP_HOME/shared.json"
+  echo '{"zoom": 1, "theme": "graphite", "appearance": "dark"}' >"$HERDR_APP_HOME/settings.json"
+  echo '{"state": "windowed", "bounds": [0.0, 0.0, 1280, 820]}' >"$HERDR_APP_HOME/window.json"
+  echo "{\"last_run\": \"$(H --version | awk '{print $2}')\", \"presented\": []}" >"$HERDR_APP_HOME/update-notes.json"
+  hc server start >>"$DIR/app.log" 2>&1
+  setsid herdr-app >>"$DIR/app.log" 2>&1 </dev/null &
+  local pid=$!
+  for _ in $(seq 150); do H status >/dev/null 2>&1 && break; sleep 0.2; done
+  H status >/dev/null 2>&1 || { tail -30 "$DIR/app.log" >&2; die "the app didn't answer in 30 s"; }
+  { declare -p HERDR_APP_HOME HC_SESSION XDG_STATE_HOME XDG_CONFIG_HOME XDG_DATA_HOME \
+      HERDR_NVIM_RUNTIME_DIR HERDR_NVIM_STATE_DIR | sed 's/^declare -x/export/'
+    echo "APP_PID=$pid"; } >"$DIR/env"
+  # The worktree's own installer, as a person runs it (with the binary built in the box).
+  "$P/herdr-app/install.sh" --binary "$P/bin/herdr-nvim" --app-bin "$(command -v herdr-app)" \
+    --home "$HERDR_APP_HOME" >>"$DIR/app.log" 2>&1 </dev/null ||
+    { tail -30 "$DIR/app.log" >&2; die "herdr-app/install.sh failed"; }
+  grep -q '^herdr-nvim: installed in' "$DIR/app.log" || { tail -30 "$DIR/app.log" >&2; die "the install did not finish"; }
+  echo "app up: pid $pid, home $HERDR_APP_HOME, core $HC_SESSION, herdr-nvim installed"
+}
+
+down() { # the app, its nvims, its terminals and its core
+  clean_env
+  [ -f "$DIR/env" ] || return 0
+  . "$DIR/env"
+  kill "$APP_PID" 2>/dev/null && for _ in $(seq 25); do kill -0 "$APP_PID" 2>/dev/null || break; sleep 0.2; done
+  kill -9 "$APP_PID" 2>/dev/null || true
+  local t s p
+  for t in $(hc ls --json 2>/dev/null | pyjson 'print(" ".join(t["address"] for t in d["terminals"]))' 2>/dev/null); do
+    hc kill "$t" >/dev/null 2>&1 || true
+  done
+  hc server stop >/dev/null 2>&1 || true
+  for s in "$HERDR_NVIM_RUNTIME_DIR"/app/*.sock; do
+    [ -S "$s" ] && timeout 5 nvim --headless --server "$s" --remote-send '<C-\><C-n><cmd>qa!<cr>' >/dev/null 2>&1 || true
+  done
+  # H stopped core's holder keeps running: end this app's cores and holders.
+  for p in $(pgrep -f '(hc|herdr-core) (serve|hold)' || true); do
+    tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null | grep -qx "XDG_STATE_HOME=$XDG_STATE_HOME" && kill "$p" 2>/dev/null || true
+  done
+  rm -f "$DIR/env"
+}
+
+tab_id() { H ls | pyjson "print([t['id'] for s in d['spaces'] for t in s['tabs'] if t['active'] and s['active']][0])"; }
+ctx() { # the --ctx of the shown tab (its space, tab and folder)
+  H ls | pyjson '
+s = [s for s in d["spaces"] if s["active"]][0]; t = [t for t in s["tabs"] if t["active"]][0]
+print(json.dumps({"space": s["id"], "tab": t["id"]}))'
+}
+doc() { # the app's doc, from its core (lib.sh's tab_shape reads the same)
+  printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"hello","params":{}}' \
+    '{"jsonrpc":"2.0","id":2,"method":"doc.get","params":{"name":"herdr-app"}}' | timeout 5 hc connect |
+    python3 -c 'import json,sys; print(json.dumps(next(json.loads(l) for l in sys.stdin if l.strip() and json.loads(l).get("id") == 2)["result"]["value"]))'
+}
+settings_merge() { # merge JSON into settings.json, then wait until `status` shows each key
+  python3 - "$HERDR_APP_HOME/settings.json" "$1" <<'PY'
+import json, sys
+p, add = sys.argv[1], json.loads(sys.argv[2])
+d = json.load(open(p)); d.update(add); json.dump(d, open(p, "w"))
+PY
+  local deadline=$((SECONDS + 10))
+  until H status | python3 -c '
+import json, sys
+s, want = json.load(sys.stdin), json.loads(sys.argv[1])
+sys.exit(0 if all(s.get(k) == v for k, v in want.items() if k in s) else 1)' "$1"; do
+    [ $SECONDS -lt $deadline ] || die "the app did not take the settings $1"
+    sleep 0.2
+  done
+}
+
+verb=${1:-help}; shift || true
+case $verb in
+  help|-h|--help) help ;;
+  up) up ;;
+  down) down ;;
+  status) need_live; H status ;;
+  ls) need_live; H ls ;;
+  do) need_live; H do "$@" ;;
+  tab) need_live; tab_id ;;
+  nvim) need_live; sidebar_of "${1:-$(tab_id)}" ;;
+  sock) need_live; sock_of - "${1:-$(tab_id)}" ;;
+  eval) need_live; s=$(sock_of - "${2:-$(tab_id)}") || die "no nvim daemon"; nvim_eval "$s" "${1:?vim expr}" ;;
+  preview) need_live; tab_a=${1:-$(tab_id)}; preview_pane ;;
+  panel) need_live; probe | jget panel ;;
+  dialog) need_live; H status | tr -d ' \n' | grep -q '"overlays":\["herdr-nvim' ;;
+  screen) need_live; hc read "${1:?terminal}" --lines 0 ;;
+  until) need_live; c=${1:?condition}; deadline=$((SECONDS + ${2:-10}))
+    until eval "$c" >/dev/null 2>&1; do [ $SECONDS -lt $deadline ] || exit 1; sleep 0.2; done ;;
+  shot) need_live; H shot "${1:?file}" ;;
+  log) need_live; tail -n "${1:-40}" "$DIR/app.log" ;;
+  space) need_live; H do space.new "$(python3 -c 'import json,sys; print(json.dumps({"folder": sys.argv[1], **({"name": sys.argv[2]} if len(sys.argv) > 2 else {})}))' "${1:?folder}" ${2:+"$2"})" ;;
+  files) need_live; H do layout.select '{"stack":"panel-body","child":"files"}' >/dev/null && H do layout.show '{"id":"panel"}' >/dev/null ;;
+  open) need_live; "$HERDR_APP_HOME/mods/herdr-nvim/bin/herdr-nvim" open --no-focus "${1:?file}" --ctx "$(ctx)" ;;
+  swap) need_live; H do "herdr-nvim.swap:$(tab_id):${1:+$(enc "$1")}" ;;
+  settings) need_live; settings_merge "${1:?json}" ;;
+  hc) need_live; hc "$@" ;;
+  move|click|drag|scroll|type|key|hold|release|sequence|spec) need_live; python3 "$X/x11input.py" "$verb" "$@" ;;
+  *) die "unknown verb $verb (app help)" ;;
+esac

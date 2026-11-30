@@ -50,7 +50,6 @@ pub struct Candidate {
 
 pub struct BuildInput<'a> {
     pub mined_touches: &'a [sessions::MinedTouch],
-    pub first_op_unix: Option<u64>,
     /// Every currently-dirty git path (`git status`), mined or not.
     pub git_dirty: &'a HashSet<String>,
     pub git_committed_in_session: &'a HashSet<String>,
@@ -122,11 +121,13 @@ pub fn build_candidates(input: BuildInput) -> Vec<Candidate> {
 
     // Scrape fallback: only used when session mining produced nothing at
     // all (no agent_session tracked, or the tracked agent has no parser) --
-    // otherwise the touches above are strictly better data.
+    // otherwise the touches above are strictly better data. A mention of a
+    // path already listed (a git-dirty file the pane names) is the same
+    // file: it lends that row its line number instead of adding a second row.
     if input.mined_touches.is_empty() {
-        let mut seen: HashSet<String> = HashSet::new();
         for scraped in input.scraped_mentioned {
-            if !seen.insert(scraped.path.clone()) {
+            if let Some(listed) = out.iter_mut().find(|c| c.path == scraped.path) {
+                listed.line = listed.line.or(scraped.line);
                 continue;
             }
             out.push(Candidate {
@@ -226,7 +227,6 @@ mod tests {
     ) -> BuildInput<'a> {
         BuildInput {
             mined_touches,
-            first_op_unix: Some(1000),
             git_dirty,
             git_committed_in_session: git_committed,
             in_git_worktree: in_worktree,
@@ -297,7 +297,6 @@ mod tests {
         }
         let input = BuildInput {
             mined_touches: &[],
-            first_op_unix: None,
             git_dirty: &HashSet::from(["/repo/sed_edited.rs".to_owned()]),
             git_committed_in_session: &HashSet::new(),
             in_git_worktree: &always_true,
@@ -323,7 +322,6 @@ mod tests {
         }];
         let input = BuildInput {
             mined_touches: &[],
-            first_op_unix: None,
             git_dirty: &HashSet::new(),
             git_committed_in_session: &HashSet::new(),
             in_git_worktree: &always_true,

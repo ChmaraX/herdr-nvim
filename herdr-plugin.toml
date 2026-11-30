@@ -1,6 +1,6 @@
 id = "chmarax.herdr-nvim"
 name = "herdr-nvim"
-version = "1.1.0"
+version = "1.3.1"
 min_herdr_version = "0.7.5"
 platforms = ["macos", "linux", "windows"]
 description = "Full-height nvim sidebar with agent annotations: toggle with one key, comment code, send to any agent."
@@ -23,9 +23,9 @@ command = ["bin/herdr-nvim", "picker"]
 # Full-height nvim sidebar pane. Opened programmatically by the `toggle` action
 # via `herdr plugin pane open --entrypoint sidebar --placement split`, which
 # spawns this command NON-INTERACTIVELY (sh -c, no interactive shell) so there
-# is no shell prompt/echo of the command line in the pane. The tab id comes
-# from herdr's HERDR_TAB_ID env (set for plugin panes); the cwd is the pane's
-# own cwd (set via --cwd). See daemon::sidebar_cmd.
+# is no shell prompt/echo of the command line in the pane. Herdr supplies the
+# required HERDR_TAB_ID and HERDR_PANE_ID env values for plugin panes; the cwd
+# is the pane's own cwd (set via --cwd). See daemon::sidebar_cmd.
 [[panes]]
 id = "sidebar"
 title = "nvim sidebar"
@@ -49,10 +49,12 @@ command = ["bin/herdr-nvim", "open-link"]
 # a directory segment + extension (bare `README.md` stays unlinkified to avoid
 # "Node.js"/"e.g." false positives — the pick-file picker covers those).
 # Optional :line[:col]; Next.js ()/[] route segments allowed.
+# A `:` is only allowed in a leading Windows drive (`C:`) or the :line[:col]
+# suffix, so web URLs (`https://…`) never match and stay with herdr's browser.
 [[link_handlers]]
 id = "file-path"
 title = "Open in nvim sidebar"
-pattern = '^~?[\w.@/()\[\]\\:+-]+[\\/][\w.@()\[\]\\:+-]+\.[A-Za-z]\w*(?::\d+){0,2}$'
+pattern = '^(?:~|[A-Za-z]:)?[\w.@/()\[\]\\+-]+[\\/][\w.@()\[\]\\+-]+\.[A-Za-z]\w*(?::\d+){0,2}$'
 action = "open-link"
 
 # Agents' own OSC 8 file:// links (e.g. Claude Code's) — otherwise herdr would

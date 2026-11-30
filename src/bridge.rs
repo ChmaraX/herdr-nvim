@@ -1,4 +1,5 @@
-//! `pick-file` orchestration — the file bridge tying M1/M2/M3 together.
+//! `pick-file` orchestration: the agent's output, the picker, and the tab's
+//! nvim.
 //!
 //! Two phases share one entry point ([`pick_file_cmd`]), selected by argv:
 //!
@@ -11,7 +12,7 @@
 //!   the sidebar, and deletes the handoff file.
 //!
 //! Only the pure selection rule [`target_agent_pane`] is unit tested; the two
-//! phases are exercised live in Task 4's end-to-end run.
+//! phases are exercised by the e2e suites (TUI and `herdr-app/e2e`).
 
 use std::{
     collections::HashSet,
@@ -19,7 +20,7 @@ use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
     process::Command,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{bail, Context, Result};
@@ -27,18 +28,25 @@ use anyhow::{bail, Context, Result};
 use crate::{
     candidates::{self, BuildInput, Candidate},
     config, daemon, extract, gitscan,
-    herdr::{self, CliHerdr, Herdr},
-    maneuver::{self, Ctx},
+    herdr::{self, Herdr},
+    host::{self, Opened, Pick},
+    maneuver::Ctx,
+    pathkey,
     picker::Handoff,
-    sessions, state,
+    sessions,
 };
 
 const PLUGIN_ID: &str = "chmarax.herdr-nvim";
 
+/// How long opening a file in the daemon may take. Longer than a plain
+/// request (`daemon::RPC_TIMEOUT`): it runs the file's autocmds (filetype,
+/// LSP attach), which a heavy config makes slow.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Entry point for the `pick-file` subcommand. Dispatches to the finisher when
 /// invoked as `pick-file --finish <handoff>`, otherwise runs the action phase.
 pub fn pick_file_cmd() -> Result<()> {
-    match finish_handoff_path(env::args()) {
+    match finish_handoff_path(crate::argv::args()) {
         Some(handoff) => finish_pick(&handoff),
         None => start_pick(),
     }
@@ -99,13 +107,18 @@ pub fn target_agent_pane(
 
 /// Phase 1: read the target agent pane, gather candidates from the three
 /// read-only layers (session mining, git worktree status, scrape), and open
-/// the picker.
+/// the picker (the host's own way: a TUI popup, or the app's dialog).
+/// `--list` prints the candidates instead.
 fn start_pick() -> Result<()> {
-    let mut herdr = CliHerdr;
-    let ctx = maneuver::read_ctx(&mut herdr)?;
+    let host = host::ops();
+    let ctx = host.ctx()?;
     let config = config::load();
+    let mut herdr = host.herdr();
 
-    let target = target_agent_pane(&mut herdr, &ctx.workspace, &ctx.tab, &ctx.focused_pane)?;
+    let target = match target_agent_pane(&mut *herdr, &ctx.workspace, &ctx.tab, &ctx.focused_pane) {
+        Ok(target) => target,
+        Err(error) => return host.show_pick(Pick::NoAgent(error)),
+    };
     let snapshot = herdr.pane_snapshot(&target)?;
     let lines = effective_scan_lines(config.picker.scan_lines, snapshot.scroll);
     let text = herdr.read_pane(&target, lines)?;
@@ -115,9 +128,16 @@ fn start_pick() -> Result<()> {
         path.is_file()
     });
 
-    if candidates.is_empty() {
-        notify_no_candidates();
+    if crate::argv::args().any(|arg| arg == "--list") {
+        let session = snapshot.agent_session.map(|s| s.value);
+        println!(
+            "{}",
+            serde_json::json!({"agent": target, "session": session, "candidates": candidates})
+        );
         return Ok(());
+    }
+    if candidates.is_empty() {
+        return host.show_pick(Pick::Nothing);
     }
 
     let handoff = Handoff {
@@ -129,9 +149,8 @@ fn start_pick() -> Result<()> {
         cwd: cwd.to_string_lossy().into_owned(),
         max_files: config.picker.max_files,
     };
-    let handoff_path = write_handoff(&handoff)?;
-    open_picker(&handoff_path)?;
-    Ok(())
+    let handoff = write_handoff(&handoff)?;
+    host.show_pick(Pick::Ready { handoff, cwd })
 }
 
 /// Gather candidates from all three layers given the pane's already-fetched
@@ -140,7 +159,7 @@ fn start_pick() -> Result<()> {
 /// the cwd). Never fails: any session-file read error, JSON parse failure,
 /// or git command failure degrades to the remaining layers (brief) -- this
 /// function's return type is `Vec<Candidate>`, not `Result`, on purpose.
-fn gather_candidates(
+pub(crate) fn gather_candidates(
     agent_session: Option<&herdr::AgentSession>,
     scrape_text: &str,
     cwd: &Path,
@@ -157,12 +176,15 @@ fn gather_candidates(
 
     let session_text = agent_session.and_then(|s| sessions::load_session_text(s, cwd));
     let agent_name = agent_session.map(|s| s.agent.as_str()).unwrap_or("");
-    let mined = session_text
-        .as_deref()
-        .map(|text| sessions::mine_session(agent_name, text))
-        .unwrap_or_else(|| sessions::mine_session("", ""));
+    // No session text mines nothing, like an agent without a parser.
+    let mined =
+        sessions::mine_session(agent_name, session_text.as_deref().unwrap_or(""), &|path| {
+            pathkey::resolve(path, cwd)
+        });
 
-    let toplevel = gitscan::toplevel(cwd);
+    // git paths are `<toplevel>/<path>`; canonical so they match the mined
+    // and scraped paths below.
+    let toplevel = gitscan::toplevel(cwd).map(|top| pathkey::canonical(&top));
     let git_dirty = toplevel
         .as_deref()
         .and_then(|top| gitscan::dirty_paths(top).ok())
@@ -197,11 +219,16 @@ fn gather_candidates(
         .and_then(|top| gitscan::list_repo_files(top).ok())
         .unwrap_or_default();
 
-    let scraped = extract::extract(scrape_text, cwd, exists);
+    let mut scraped = extract::extract(scrape_text, cwd, exists);
+    for mention in &mut scraped {
+        // Already absolute; canonical so it matches the git and mined paths.
+        mention.path = pathkey::canonical(Path::new(&mention.path))
+            .to_string_lossy()
+            .into_owned();
+    }
 
     candidates::build_candidates(BuildInput {
         mined_touches: &mined.touches,
-        first_op_unix: mined.first_op_unix,
         git_dirty: &git_dirty,
         git_committed_in_session: &git_committed,
         in_git_worktree: &in_git_worktree,
@@ -213,16 +240,22 @@ fn gather_candidates(
     })
 }
 
-/// Phase 2: act on the user's selection from the handoff file.
+/// Phase 2: act on the user's selection from the handoff file, then delete
+/// it, whatever came of it.
 fn finish_pick(handoff_path: &str) -> Result<()> {
+    let result = act_on_pick(handoff_path);
+    cleanup_handoff(handoff_path);
+    result
+}
+
+fn act_on_pick(handoff_path: &str) -> Result<()> {
     let raw = std::fs::read_to_string(handoff_path)
         .with_context(|| format!("reading handoff {handoff_path}"))?;
     let handoff: Handoff =
         serde_json::from_str(&raw).with_context(|| format!("parsing handoff {handoff_path}"))?;
 
-    // No selection (overlay dismissed): nothing to do but clean up.
+    // No selection (overlay dismissed): nothing to do.
     let Some(chosen) = handoff.chosen else {
-        cleanup_handoff(handoff_path);
         return Ok(());
     };
     let candidate = handoff
@@ -239,118 +272,112 @@ fn finish_pick(handoff_path: &str) -> Result<()> {
         // independent cwd lookup.
         cwd: PathBuf::from(&handoff.cwd),
     };
-    let mut herdr = CliHerdr;
-
-    open_in_sidebar(&mut herdr, &ctx, &candidate.path, candidate.line)?;
-
-    cleanup_handoff(handoff_path);
-    Ok(())
+    open_in_sidebar(&ctx, &candidate.path, candidate.line).map(drop)
 }
 
 /// Ensure the sidebar is open in `ctx.tab`, open `path` (optionally at
 /// `line`) in that tab's nvim daemon, and focus the sidebar. Shared by the
 /// pick-file finisher above and (from a later task) `open-link`'s Ctrl+click
 /// handler — one behavior, two entry points.
-pub(crate) fn open_in_sidebar(
-    h: &mut dyn Herdr,
+///
+/// A failure is also shown as a herdr notification: the user just picked or
+/// clicked a file, and the finisher's stderr goes nowhere.
+pub(crate) fn open_in_sidebar(ctx: &Ctx, path: &str, line: Option<u32>) -> Result<Opened> {
+    open_in_sidebar_at(ctx, path, line, None, true).inspect_err(|error| {
+        notify(&format!("Could not open {path}: {error:#}"));
+    })
+}
+
+/// `open_in_sidebar` with a column too (the app's `open` entry point), and
+/// without the focus when the caller gives it itself (`focus: false`).
+pub(crate) fn open_in_sidebar_at(
     ctx: &Ctx,
     path: &str,
     line: Option<u32>,
-) -> Result<()> {
+    col: Option<u32>,
+    focus: bool,
+) -> Result<Opened> {
+    let host = host::ops();
+    // A file nvim can't show (an image), shown rendered where the host can.
+    if host.preview(ctx, path)? {
+        return Ok(Opened::default());
+    }
+    let config = config::load();
+    // nvim's pane is open: its daemon runs, the open is the check (bounded,
+    // unstuck if needed): no health check first.
+    if let Some(pane) = host.shown_sidebar(ctx) {
+        open_in_nvim(
+            &daemon::registry::socket_path(&ctx.tab),
+            path,
+            line,
+            col,
+            &config.sidebar,
+        )?;
+        if focus {
+            host.focus(&pane);
+        }
+        return Ok(Opened { pane, notice: None });
+    }
     // Bring the tab's daemon up *before* opening the sidebar. The sidebar pane
     // runs its own `ensure_daemon`; doing ours first (to completion) means the
     // sidebar reuses the already-healthy daemon rather than racing to
     // spawn/bind a competing one on the same socket.
     let plugin_root = daemon::plugin_root()?;
-    let config = config::load();
-    let socket = daemon::ensure_daemon(&ctx.tab, &plugin_root, &config, &ctx.cwd)?;
+    let socket = daemon::ensure_daemon(&ctx.tab, &plugin_root, &config, &host.nvim_folder(ctx))?;
 
-    let sidebar = ensure_sidebar_open(h, ctx)?;
+    let opened = host.ensure_sidebar(ctx)?;
 
-    open_in_nvim(&socket, path, line, &config.sidebar)?;
-    focus_pane(&sidebar);
-    Ok(())
-}
-
-/// Idempotently ensure a sidebar is open in `ctx.tab`, returning its pane id.
-///
-/// If state already records a live sidebar for this tab, it is already open —
-/// return it untouched (calling `maneuver::toggle` here would *close* it).
-/// Otherwise (no state, a dead sidebar, or a mid-open checkpoint) delegate to
-/// `maneuver::toggle`, which follows its own open/recover semantics and leaves
-/// a fresh sidebar in `ctx.tab`.
-fn ensure_sidebar_open(h: &mut dyn Herdr, ctx: &Ctx) -> Result<String> {
-    if let Some(sidebar) = maneuver::live_open_sidebar(h, &ctx.tab)? {
-        return Ok(sidebar);
+    open_in_nvim(&socket, path, line, col, &config.sidebar)?;
+    if focus {
+        host.focus(&opened.pane);
     }
-
-    maneuver::toggle(h, ctx)?;
-    let opened = state::load(&ctx.tab)?
-        .context("sidebar state missing after opening")?
-        .sidebar_pane
-        .context("sidebar pane id missing after opening")?;
     Ok(opened)
 }
 
 /// Open `path` (optionally at `line`) in the headless nvim daemon on `socket`.
 ///
-/// Line jumping is done with `--remote-expr cursor(...)` rather than the tempting
+/// Line jumping is asked for as `cursor(...)` rather than the tempting
 /// `--remote +<line> <path>`: nvim treats `--remote +5` as a *filename* (it opens
 /// a buffer literally named `+5` and leaves the cursor on line 1), so `+<line>`
-/// only works when *launching* nvim, not against a running server. `--remote-expr`
-/// is also mode-independent (works even mid-insert) and needs no path escaping.
+/// only works when *launching* nvim, not against a running server. An
+/// expression is also mode-independent (works even mid-insert) and needs no
+/// path escaping.
 fn open_in_nvim(
     socket: &Path,
     path: &str,
     line: Option<u32>,
+    col: Option<u32>,
     sidebar: &crate::config::Sidebar,
 ) -> Result<()> {
-    // Open (or focus) the file. `--remote` takes the path as a clean argv, so a
-    // path with spaces needs no escaping.
-    let status = daemon::nvim_cmd(sidebar)
-        .arg("--headless")
-        .arg("--server")
-        .arg(socket)
-        .arg("--remote")
-        .arg(path)
-        .status()
-        .context("failed to run nvim --server --remote")?;
-    if !status.success() {
-        bail!("nvim --remote failed to open {path}");
+    // Open (or focus) the file and jump to the line, in one request: exactly
+    // what `--remote` does (`nvim_command('drop ' .. fnameescape(path))`, not
+    // silenced as `execute()` would), then `cursor()`.
+    let open = format!(
+        "nvim_command('drop ' . fnameescape({}))",
+        daemon::vim_string_literal(path)
+    );
+    let expr = match line {
+        Some(line) => format!("[{open}, cursor({line}, {})]", col.unwrap_or(1)),
+        None => format!("[{open}]"),
+    };
+    // Bounded, never waited on forever: a daemon that took the request and
+    // said nothing may only be waiting for input (a half-typed command, a
+    // swap-file prompt), so it is unstuck and asked once more; a busy or
+    // hung one gives up at the deadline and says so -- the notification the
+    // person sees for a file they picked or clicked.
+    let mut reply = daemon::remote_expr(socket, &expr, sidebar, OPEN_TIMEOUT)?;
+    if matches!(reply, daemon::Reply::TimedOut) {
+        daemon::unstick(socket, sidebar);
+        reply = daemon::remote_expr(socket, &expr, sidebar, daemon::RPC_TIMEOUT)?;
     }
-    // Jump to the line, if known.
-    if let Some(line) = line {
-        let status = daemon::nvim_cmd(sidebar)
-            .arg("--headless")
-            .arg("--server")
-            .arg(socket)
-            .arg("--remote-expr")
-            .arg(format!("cursor({line}, 1)"))
-            .status()
-            .context("failed to run nvim --server --remote-expr")?;
-        if !status.success() {
-            bail!("nvim --remote-expr failed to jump to line {line} in {path}");
-        }
-    }
+    daemon::answer(socket, reply, OPEN_TIMEOUT)
+        .with_context(|| format!("could not open {path} in the tab's nvim"))?;
     Ok(())
-}
-
-/// Focus the sidebar pane so the user lands in nvim. Best-effort: the file is
-/// already loaded in the daemon regardless, so a focus failure is non-fatal.
-fn focus_pane(pane: &str) {
-    let result = Command::new("herdr")
-        .args(["agent", "focus", pane])
-        .status();
-    match result {
-        Ok(status) if status.success() => {}
-        Ok(status) => eprintln!("herdr-nvim: could not focus sidebar pane {pane} (exit {status})"),
-        Err(error) => eprintln!("herdr-nvim: could not focus sidebar pane {pane}: {error}"),
-    }
 }
 
 /// Open the picker as a floating popup pane, passing the handoff path via the
 /// environment.
-fn open_picker(handoff_path: &str) -> Result<()> {
+pub(crate) fn open_picker(handoff_path: &str) -> Result<()> {
     let status = Command::new("herdr")
         .args([
             "plugin",
@@ -379,25 +406,24 @@ fn open_picker(handoff_path: &str) -> Result<()> {
 
 /// Show a herdr notification (best-effort, falling back to stderr) that no file
 /// paths were found. Callers exit 0 after this — an empty result is not an error.
-fn notify_no_candidates() {
-    let shown = Command::new("herdr")
-        .args([
-            "notification",
-            "show",
-            "herdr-nvim",
-            "--body",
-            "No file paths found in agent output",
-        ])
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false);
-    if !shown {
+pub(crate) fn notify_no_candidates() {
+    if !notify("No file paths found in agent output") {
         eprintln!("herdr-nvim: no file paths found in agent output");
     }
 }
 
+/// Show a herdr notification titled "herdr-nvim"; `false` if it could not be
+/// shown.
+fn notify(body: &str) -> bool {
+    Command::new("herdr")
+        .args(["notification", "show", "herdr-nvim", "--body", body])
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
 /// Serialize `handoff` to a uniquely-named temp file, returning its path.
-fn write_handoff(handoff: &Handoff) -> Result<String> {
+pub(crate) fn write_handoff(handoff: &Handoff) -> Result<String> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -531,6 +557,36 @@ mod tests {
         assert_eq!(effective_scan_lines(50, Some(scroll)), 50);
     }
 
+    // A finisher that fails must not leave its handoff file in the temp dir:
+    // with a hung daemon (issue #61), every pick would leave one more.
+    #[test]
+    fn a_failed_finish_still_removes_its_handoff() {
+        let dir = env::temp_dir().join(format!("hn-handoff-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out_of_range = Handoff {
+            candidates: Vec::new(),
+            chosen: Some(3),
+            workspace: "w1".into(),
+            tab: "w1:t1".into(),
+            focused_pane: "w1:p1".into(),
+            cwd: dir.to_string_lossy().into_owned(),
+            max_files: 10,
+        };
+        for (name, contents) in [
+            (
+                "out-of-range.json",
+                serde_json::to_string(&out_of_range).unwrap(),
+            ),
+            ("garbled.json", "{not json".to_owned()),
+        ] {
+            let path = dir.join(name);
+            std::fs::write(&path, contents).unwrap();
+            assert!(finish_pick(&path.to_string_lossy()).is_err(), "{name}");
+            assert!(!path.exists(), "{name}: handoff left behind");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn parses_finish_handoff_argument() {
         let args = ["herdr-nvim", "pick-file", "--finish", "/tmp/h.json"]
@@ -551,5 +607,174 @@ mod tests {
         let cwd = std::path::Path::new("/tmp");
         let out = gather_candidates(None, text, cwd, &|_| false);
         assert!(out.is_empty());
+    }
+
+    /// A throwaway git repo with `src/greet.js` (edited, uncommitted) and
+    /// `src/notes.md` (clean). Deleted on drop.
+    struct Repo {
+        root: PathBuf,
+        path: PathBuf,
+    }
+
+    impl Repo {
+        fn new(name: &str) -> Self {
+            let root = env::temp_dir().join(format!("hn-gather-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let path = root.join("repo");
+            std::fs::create_dir_all(path.join("src")).unwrap();
+            let git = |args: &[&str]| {
+                // Ignore the developer's git config (commit signing, hooks).
+                let out = std::process::Command::new("git")
+                    // Git for Windows maps `/dev/null` to `NUL` itself.
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .arg("-C")
+                    .arg(&path)
+                    .args(args)
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "git {args:?}: {out:?}");
+            };
+            git(&["init", "-q"]);
+            std::fs::write(path.join("src/greet.js"), "hello\n").unwrap();
+            std::fs::write(path.join("src/notes.md"), "notes\n").unwrap();
+            git(&["add", "."]);
+            git(&[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "init",
+            ]);
+            std::fs::write(path.join("src/greet.js"), "hello\nbye\n").unwrap();
+            // git reports the toplevel's real path, so expectations use it too
+            // (macOS temp dirs sit behind the /var -> /private/var symlink).
+            let path = pathkey::canonical(&path);
+            Self { root, path }
+        }
+
+        /// `rel` (written with `/`) under the repo, spelled the way the
+        /// picker spells it: native separators, like `gitscan` produces.
+        fn file(&self, rel: &str) -> String {
+            let native = rel.replace('/', std::path::MAIN_SEPARATOR_STR);
+            self.path.join(native).to_string_lossy().into_owned()
+        }
+
+        /// A pi session file whose assistant turns call `(tool, path)` in order.
+        fn pi_session(&self, cwd: &Path, calls: &[(&str, &str)]) -> crate::herdr::AgentSession {
+            let header = serde_json::json!({
+                "type": "session", "version": 3, "id": "s",
+                "timestamp": "2026-07-22T11:07:49.944Z", "cwd": cwd,
+            });
+            let mut text = format!("{header}\n");
+            for (i, (tool, path)) in calls.iter().enumerate() {
+                let record = serde_json::json!({
+                    "type": "message", "id": format!("m{i}"), "parentId": null,
+                    "timestamp": format!("2026-07-22T11:08:0{i}.000Z"),
+                    "message": {"role": "assistant", "content": [{
+                        "type": "toolCall", "id": format!("t{i}"), "name": tool,
+                        "arguments": {"path": path},
+                    }]},
+                });
+                text.push_str(&format!("{record}\n"));
+            }
+            let file = self.root.join("session.jsonl");
+            std::fs::write(&file, text).unwrap();
+            crate::herdr::AgentSession {
+                agent: "pi".into(),
+                kind: "path".into(),
+                value: file.to_string_lossy().into_owned(),
+            }
+        }
+    }
+
+    impl Drop for Repo {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    /// The picker's default view: (path, is_edit, diff_stat, line) per row.
+    fn session_rows(
+        session: Option<&crate::herdr::AgentSession>,
+        scrape: &str,
+        cwd: &Path,
+    ) -> Vec<(String, bool, Option<(u32, u32)>, Option<u32>)> {
+        gather_candidates(session, scrape, cwd, &|path| path.exists())
+            .into_iter()
+            .filter(|c| c.session)
+            .map(|c| (c.path, c.is_edit, c.diff_stat, c.line))
+            .collect()
+    }
+
+    /// One file on disk is one picker row, whichever way the agent spelled
+    /// its path. git always reports `<toplevel>/<path>`; pi logs the path the
+    /// model wrote, which pi itself resolves against its cwd after dropping a
+    /// leading `@`.
+    #[test]
+    fn gather_candidates_lists_an_agent_edited_file_once() {
+        let repo = Repo::new("spellings");
+        let greet = repo.file("src/greet.js");
+        let src = repo.path.join("src");
+        let cases: [(&str, &Path, Vec<(&str, &str)>); 5] = [
+            ("relative", &repo.path, vec![("edit", "src/greet.js")]),
+            ("dot-relative", &repo.path, vec![("edit", "./src/greet.js")]),
+            ("dot-dot", &src, vec![("edit", "../src/greet.js")]),
+            ("at-prefixed", &repo.path, vec![("edit", "@src/greet.js")]),
+            (
+                "read absolute, edit relative",
+                &repo.path,
+                vec![("read", greet.as_str()), ("edit", "src/greet.js")],
+            ),
+        ];
+        for (name, cwd, calls) in cases {
+            let session = repo.pi_session(cwd, &calls);
+            assert_eq!(
+                session_rows(Some(&session), "", cwd),
+                vec![(greet.clone(), true, Some((1, 0)), None)],
+                "{name}"
+            );
+        }
+    }
+
+    /// A file the agent only read (clean in git) is listed under its real path.
+    #[test]
+    fn gather_candidates_keeps_a_read_only_touch_whatever_its_spelling() {
+        let repo = Repo::new("read-only");
+        let session = repo.pi_session(&repo.path, &[("read", "@src/notes.md")]);
+        let rows = session_rows(Some(&session), "", &repo.path);
+        assert!(
+            rows.iter()
+                .any(|(path, ..)| *path == repo.file("src/notes.md")),
+            "{rows:?}"
+        );
+    }
+
+    /// The pane's cwd reached through a symlinked directory still names the
+    /// same files git reports under the real toplevel.
+    #[cfg(unix)]
+    #[test]
+    fn gather_candidates_dedupes_paths_under_a_symlinked_cwd() {
+        let repo = Repo::new("symlink");
+        let link = repo.root.join("link");
+        std::os::unix::fs::symlink(&repo.path, &link).unwrap();
+        let session = repo.pi_session(&link, &[("edit", "src/greet.js")]);
+        assert_eq!(
+            session_rows(Some(&session), "", &link),
+            vec![(repo.file("src/greet.js"), true, Some((1, 0)), None)]
+        );
+    }
+
+    /// Without an agent session (a plain shell pane) the scraped mention and
+    /// git's dirty entry are the same file: one row, keeping the line number.
+    #[test]
+    fn gather_candidates_merges_a_scraped_mention_into_the_git_row() {
+        let repo = Repo::new("scrape");
+        assert_eq!(
+            session_rows(None, "changed src/greet.js:2 just now", &repo.path),
+            vec![(repo.file("src/greet.js"), true, Some((1, 0)), Some(2))]
+        );
     }
 }
