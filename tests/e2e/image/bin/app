@@ -9,7 +9,7 @@
 # the binary box-start built; input through XTest (x11input.py) in place of
 # keys.py's Quartz events. Linux binds keys.json's `cmd-` to Super.
 #
-# `app up` / `app down`: box-scene-app starts and ends one around every scene.
+# `app up` / `app down`: box scene starts and ends one around every scene.
 set -euo pipefail
 DIR=/home/box/app   # this app's home, core, state, log; env: what the verbs source
 P=/opt/herdr-nvim   # the plugin root box-start assembled (the worktree + bin/)
@@ -30,7 +30,7 @@ clean_env() { # nothing of the caller's Herdr reaches this app's calls
 live() { [ -f "$DIR/env" ] && . "$DIR/env" && kill -0 "$APP_PID" 2>/dev/null; }
 need_live() {
   clean_env; display
-  live || die "no app (box-scene-app starts one; by hand: app up)"
+  live || die "no app (box scene starts one; by hand: app up)"
 }
 # herdr-app/e2e/lib.sh's readers (sidebar_of, sock_of, nvim_eval, preview_pane,
 # probe, enc, jget), from the checkout
@@ -41,7 +41,7 @@ pyjson() { python3 -c "import json,sys; d=json.load(sys.stdin); $1" "${@:2}"; }
 
 help() {
   cat <<'EOF'
-app: the box's Herdr app with herdr-nvim (one per scene; box-scene-app starts and ends it)
+app: the box's Herdr app with herdr-nvim (one per scene; box scene starts and ends it)
 
 Read it
   app status | ls                   herdr-app status | ls (JSON)
