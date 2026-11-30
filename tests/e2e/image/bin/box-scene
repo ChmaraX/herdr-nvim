@@ -1,68 +1,119 @@
 #!/usr/bin/env bash
-# In-box runner for `box scene` (tests/e2e/box), on a fresh box: herdr server
-# up, herdr-nvim built and linked, no client attached yet.
+# In-box runner for `box scene` (tests/e2e/box), on a fresh box: herdr-nvim
+# built and linked, the herdr server up, the X display up, no client and no app yet.
 #
-#   box-scene <dir>   <dir> holds scene.sh and tapes/_start.tape; output goes
-#                     to <dir>/box/: run.log, clip.mp4, screen.txt,
-#                     scene.tape, vhs.log, and what the scene writes to $SCENE_OUT.
-# The host copies this file in with the scene, so a box made from an older
-# image runs the runner of the checkout that calls it.
+#   box-scene <dir> tui|app   <dir> holds scene.sh, tapes/_start.tape, bin/app
+#                             and app/ (the app side's helpers); output goes to
+#                             <dir>/box/: run.log, clip.mp4, and what the scene
+#                             writes to $SCENE_OUT.
+# The host copies this file in with the scene and the helpers, so a box made
+# from an older image runs the runner and helpers of the checkout that calls it.
 #
 # The scene's parts, each run as `bash scene.sh <part>` in ~/demo:
 #   setup  builds the state, not filmed. Non-zero = the run is broken.
-#   play   prints VHS commands (Type, Ctrl+B, Enter, Wait+Screen, Sleep…).
-#          They run filmed, after the hidden tapes/_start.tape (herdr attached,
+#   play   tui: prints VHS commands (Type, Ctrl+B, Enter, Wait+Screen, Sleep…),
+#          run filmed after the hidden tapes/_start.tape (herdr attached,
 #          shell in ~/demo). Wait only for what shows with and without the bug.
-#   check  after play: reads the state ($SCENE_SCREEN = the last frame as text,
-#          herdr pane read, nvim --server, files) and prints `FAIL <what the
-#          user sees that is wrong>` and exits 1, or exits 0.
-#   crop   optional: width:height:x:y of the clip (the tape is 1400x800 px).
-# Exit: check's; 3 = setup or play broke (no verdict on the bug).
+#          app: does what the person does (`app click`, `app key`, `app do`…),
+#          filmed from the app's own frames (record.py).
+#   check  after play: reads the state and prints `FAIL <what the user sees
+#          that is wrong>` and exits 1, or exits 0. tui: $SCENE_SCREEN (the
+#          last frame as text), herdr, nvim --server, files. app: `app <verb>`
+#          (the app's state, the tab's nvim, the preview), files.
+#   crop   optional: width:height:x:y of the clip (tui: of the 1400x800 tape;
+#          app: of the 1280x820 window).
+# Exit: check's; 3 = the run broke (setup, play, the app): no verdict on the bug.
 set -uo pipefail
-run=${1:?usage: box-scene <run dir>}
+run=${1:?usage: box-scene <run dir> tui|app} side=${2:?usage: box-scene <run dir> tui|app}
 OUT=$run/box
 mkdir -p "$OUT"
-export SCENE_OUT=$OUT SCENE_SCREEN=$OUT/screen.txt
+export SCENE_OUT=$OUT PATH=$run/bin:$PATH
 LOG=$OUT/run.log
 log() { printf '[scene] %s\n' "$*" | tee -a "$LOG" >&2; }
 part() { (cd ~/demo && timeout "$1" bash "$run/scene.sh" "$2"); }
 
-log "setup"
-part 120 setup >>"$LOG" 2>&1 || { log "setup failed (exit $?): the run is broken, not the bug"; exit 3; }
+check() { # check's verdict: 0, 1, or 3 when it did not finish
+  local rc
+  log "check"
+  part 60 check >>"$LOG" 2>&1; rc=$?
+  case $rc in
+    0) ;;
+    1) grep -q '^FAIL ' "$LOG" || log "FAIL the check exited 1 without a FAIL line" ;;
+    *) log "check did not finish (exit $rc; 124 = 60 s timeout): no verdict"; rc=3 ;;
+  esac
+  log "check exit $rc"
+  return "$rc"
+}
 
-part 30 play >"$OUT/play.tape" 2>>"$LOG" || { log "play failed to print its keys (exit $?)"; exit 3; }
-{
-  echo "Output \"$OUT/clip.mp4\""
-  echo "Output \"$OUT/frames.txt\""
-  echo "Source \"$run/tapes/_start.tape\""
-  echo "Show"
-  cat "$OUT/play.tape"
-  echo "Sleep 1s"
-} >"$OUT/scene.tape"
-rm -f "$OUT/play.tape"
-log "play (filmed)"
-if ! (cd "$OUT" && timeout 300 vhs scene.tape) >"$OUT/vhs.log" 2>&1; then
-  log "play stopped: $(grep -m1 -E 'failed to execute|timeout|rror' "$OUT/vhs.log" || tail -1 "$OUT/vhs.log")"
-  log "(VHS writes no clip when the tape stops: in play, wait only for what shows with and without the bug)"
-  exit 3
-fi
-# The last frame as text: VHS's text output ends each frame with a line of 80 ─.
-sep=$(printf '%.0s─' $(seq 80))
-awk -v sep="$sep" '$0 == sep { if (n) { m = n; for (i = 1; i <= n; i++) l[i] = f[i] } n = 0; next }
-  { f[++n] = $0 } END { if (n) { m = n; for (i = 1; i <= n; i++) l[i] = f[i] } for (i = 1; i <= m; i++) print l[i] }' \
-  "$OUT/frames.txt" >"$SCENE_SCREEN"
-rm -f "$OUT/frames.txt"
+tui() {
+  export SCENE_SCREEN=$OUT/screen.txt
+  log "setup"
+  part 120 setup >>"$LOG" 2>&1 || { log "setup failed (exit $?): the run is broken, not the bug"; exit 3; }
 
-crop=$(part 10 crop 2>/dev/null | tr -d '[:space:]' || true)
-if [[ "$crop" =~ ^[0-9]+:[0-9]+:[0-9]+:[0-9]+$ ]]; then
-  ffmpeg -loglevel error -y -i "$OUT/clip.mp4" -vf "crop=$crop" "$OUT/clip.crop.mp4" \
-    && mv "$OUT/clip.crop.mp4" "$OUT/clip.mp4" || log "crop $crop failed; the clip is uncropped"
-fi
+  part 30 play >"$OUT/play.tape" 2>>"$LOG" || { log "play failed to print its keys (exit $?)"; exit 3; }
+  {
+    echo "Output \"$OUT/clip.mp4\""
+    echo "Output \"$OUT/frames.txt\""
+    echo "Source \"$run/tapes/_start.tape\""
+    echo "Show"
+    cat "$OUT/play.tape"
+    echo "Sleep 1s"
+  } >"$OUT/scene.tape"
+  rm -f "$OUT/play.tape"
+  log "play (filmed)"
+  if ! (cd "$OUT" && timeout 300 vhs scene.tape) >"$OUT/vhs.log" 2>&1; then
+    log "play stopped: $(grep -m1 -E 'failed to execute|timeout|rror' "$OUT/vhs.log" || tail -1 "$OUT/vhs.log")"
+    log "(VHS writes no clip when the tape stops: in play, wait only for what shows with and without the bug)"
+    exit 3
+  fi
+  # The last frame as text: VHS's text output ends each frame with a line of 80 ─.
+  local sep; sep=$(printf '%.0s─' $(seq 80))
+  awk -v sep="$sep" '$0 == sep { if (n) { m = n; for (i = 1; i <= n; i++) l[i] = f[i] } n = 0; next }
+    { f[++n] = $0 } END { if (n) { m = n; for (i = 1; i <= n; i++) l[i] = f[i] } for (i = 1; i <= m; i++) print l[i] }' \
+    "$OUT/frames.txt" >"$SCENE_SCREEN"
+  rm -f "$OUT/frames.txt"
 
-log "check"
-part 60 check >>"$LOG" 2>&1; rc=$?
-case $rc in
-  0|1) log "check exit $rc" ;;
-  *) log "check did not finish (exit $rc; 124 = 60 s timeout): no verdict"; rc=3 ;;
+  local crop; crop=$(part 10 crop 2>/dev/null | tr -d '[:space:]' || true)
+  if [[ "$crop" =~ ^[0-9]+:[0-9]+:[0-9]+:[0-9]+$ ]]; then
+    ffmpeg -loglevel error -y -i "$OUT/clip.mp4" -vf "crop=$crop" "$OUT/clip.crop.mp4" \
+      && mv "$OUT/clip.crop.mp4" "$OUT/clip.mp4" || log "crop $crop failed; the clip is uncropped"
+  fi
+  check; exit $?
+}
+
+app_() {
+  # The app's frames (record.py) are taken with herdr-app itself, in the app's env.
+  finish() {
+    app shot "$OUT/end.png" >/dev/null 2>&1 || true
+    cp /home/box/app/app.log "$OUT/app.log" 2>/dev/null || true
+    app down >/dev/null 2>&1
+    exit "$1"
+  }
+  trap 'app down >/dev/null 2>&1' EXIT
+  log "app up (herdr-app/install.sh)"
+  timeout 120 app up >>"$LOG" 2>&1 || { log "FAIL the run broke: the app didn't start or herdr-nvim didn't install (app.log)"; finish 3; }
+  log "setup"
+  part 120 setup >>"$LOG" 2>&1 || { log "setup failed (exit $?): the run is broken, not the bug"; finish 3; }
+  app shot "$OUT/setup.png" >/dev/null 2>&1 || true
+
+  if [ -n "$(sed -n '/^ *play)/,/;;/p' "$run/scene.sh" | sed '1d;$d' | grep -v '^ *\(#.*\|:\)\? *$')" ]; then
+    log "play (filmed)"
+    # shellcheck disable=SC1091
+    if ! (. /home/box/app/env && export APP=herdr-app BOX_POINTER_FILE=$OUT/pointer.json DISPLAY=:9 &&
+          cd ~/demo && timeout 120 python3 "$run/app/record.py" "$run/scene.sh" "$OUT" 60) >>"$LOG" 2>&1; then
+      log "play stopped: the scene's play failed or ran over 60 s"; finish 3
+    fi
+    rm -rf "$OUT/frames" "$OUT/frames.jsonl" "$OUT/pointer.jsonl" "$OUT/pointer.json"
+  else
+    log "(play is empty: nothing filmed)"
+  fi
+  check; local rc=$?
+  app shot "$OUT/check.png" >/dev/null 2>&1 || true
+  finish "$rc"
+}
+
+case $side in
+  tui) tui ;;
+  app) app_ ;;
+  *) log "no side $side (tui or app)"; exit 3 ;;
 esac
-exit "$rc"
