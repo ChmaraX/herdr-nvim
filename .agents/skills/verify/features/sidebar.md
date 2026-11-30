@@ -4,7 +4,7 @@ A full-height nvim on one side of the herdr tab. One key toggles it, and each ta
 
 ## Sub-features
 
-- toggle: `prefix+e` opens a full-height pane about 50% wide and focuses it. Pressing it again closes the pane and restores the previous layout of the other panes. If the tab's nvim is hung (holds its socket, answers nothing), opening fails within 10 s instead of hanging, and no second nvim is started for the tab.
+- toggle: `prefix+e` opens a full-height pane about 50% wide and focuses it. Pressing it again closes the pane and restores the previous layout of the other panes. On a zoomed tab, opening unzooms it first and gives the same layout as on an unzoomed tab; closing does not zoom it again. If the tab's nvim is hung (holds its socket, answers nothing), opening fails within 10 s instead of hanging, and no second nvim is started for the tab.
 - position: `[sidebar] position = "right"` (default), `"left"`, `"top"` or `"bottom"` in `~/.config/herdr-nvim/config.toml`.
 - per-tab nvim: each tab has its own hidden nvim. After close and reopen, the buffers, cursor and pending comments are still there. Two tabs can show different files.
 - auto-cleanup: closing a tab or a workspace stops that tab's nvim and discards unsaved buffers. A hung nvim, or one still running 10 s after it was told to quit, is killed by its pid. After a herdr restart, tabs that come back reattach to their nvim, and nvims whose tab is gone are stopped.
@@ -19,6 +19,7 @@ Press `prefix+e` in any pane of a tab. It works with one pane or many. Other pan
 - Toggle: `Ctrl+B`, `Type "e"`, `Wait+Screen /nvim sidebar/`. The template is `smoke/sidebar.tape`.
 - Without keys: `box exec <item> -- herdr plugin action invoke toggle --plugin chmarax.herdr-nvim` toggles in the focused pane.
 - Layout: `box exec <item> -- herdr pane list`, then `herdr pane layout --pane <id>`. For several panes, split inside the tape before toggling: `Type "herdr pane split --current --direction down >/dev/null"`, `Enter`.
+- Zoomed tab: split, then `Ctrl+B`, `Type "z"` (the tab title shows `Z`), then toggle. The scene `tests/e2e/scenes/sidebar-zoomed-tab.sh` (#88) checks nvim opens as the right half with both shells on the left, and that closing leaves the two shells, unzoomed.
 - Position: write the config in the tape's hidden setup, before `herdr` (every record starts with no config). Use backticks so the quotes survive: ``Type `mkdir -p ~/.config/herdr-nvim && printf '[sidebar]\nposition = "left"\n' > ~/.config/herdr-nvim/config.toml` `` then `Enter`, start herdr, toggle.
 - Persistence: in the sidebar `:e src/greet.js`, move the cursor (`Type "2Gw"`), toggle twice, and check the statusline still shows the same file and position.
 - Per-tab nvim and cleanup: `Type "herdr tab create --cwd ~/demo --focus >/dev/null"` in the pane, toggle there, then `box exec <item> -- /opt/herdr-nvim/bin/herdr-nvim daemons` lists one nvim per tab. `herdr tab close <tab-id>` or `herdr workspace close <id>` through `box exec` removes that nvim.
@@ -28,6 +29,7 @@ Press `prefix+e` in any pane of a tab. It works with one pane or many. Other pan
 ## Gotchas
 
 - Look at the first frame. nvim should draw at full size right away, with no shell prompt and no echoed command in the pane.
+- herdr answers a refused `pane move` (for example `reason: "zoomed_tab"`) with exit 0. herdr-nvim treats it as an error, so a refused move shows as a toggle error instead of a broken layout.
 - A missing or malformed `config.toml` falls back to the defaults without an error. Invalid `nvim_env` entries are skipped; the warning is only in `herdr plugin log list`, never on screen.
 - Stopping an nvim with unsaved edits (`daemons stop --force`) leaves a swap file. Within the same session (`--keep-session`) the next `:e` of that file stops at nvim's swap prompt and opens it `[RO]`. A fresh `box record` clears swap files.
 - A hung nvim is easiest made with `kill -STOP` on the daemon (see `ops.md`, "Unresponsive daemon"). SIGCONT or force-stop it before toggling that tab again.

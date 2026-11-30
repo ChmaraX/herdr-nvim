@@ -96,6 +96,14 @@ pub fn toggle(h: &mut dyn Layout, ctx: &Ctx) -> Result<()> {
         return Ok(());
     }
 
+    // herdr refuses pane moves into or out of a zoomed tab, and both
+    // recover() and open() move panes. Opening the sidebar ends the zoom
+    // anyway (the split shows every pane), so end it first, before the layout
+    // is read. Closing the sidebar does not zoom the tab again. Best-effort:
+    // on an unzoomed tab it changes nothing, and if it fails (a herdr without
+    // `pane zoom --off`) on a zoomed one, the first refused move fails the
+    // toggle with herdr's reason instead.
+    let _ = h.unzoom_tab(&ctx.tab);
     recover(h, &ctx.tab)?;
     open(h, ctx, config.sidebar.position)
 }
@@ -675,16 +683,17 @@ mod tests {
 
             toggle(&mut h, &ctx()).unwrap();
 
-            assert_eq!(h.ops[0], "alive wT:p99");
-            assert_eq!(h.ops[1], "close wT:p99");
+            assert_eq!(h.ops[0], "unzoom wT:t1");
+            assert_eq!(h.ops[1], "alive wT:p99");
+            assert_eq!(h.ops[2], "close wT:p99");
             assert!(
-                h.ops[2..].iter().any(|op| op
+                h.ops[3..].iter().any(|op| op
                     == "move wT:p2 -> tab:wT:t1 dir:Right target:wT:p1 ratio:0.4 focus:false"),
                 "parked pane p2 must be replayed back by recover(), not stranded: {:?}",
                 h.ops
             );
             assert!(
-                h.ops[2..].iter().any(|op| op
+                h.ops[3..].iter().any(|op| op
                     == "move wT:p3 -> tab:wT:t1 dir:Down target:wT:p2 ratio:0.3 focus:false"),
                 "parked pane p3 must be replayed back by recover(), not stranded: {:?}",
                 h.ops
