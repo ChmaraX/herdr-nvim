@@ -257,7 +257,8 @@ const TRUECOLOR_FROM_ENV: &str =
 /// `runtime-stamp`), so a later install can tell it runs older Lua.
 ///
 /// The app's terminals draw 24-bit color, so its nvim claims it
-/// (`TRUECOLOR_FROM_ENV`), as the picker's terminal does (`app::commands`).
+/// (`TRUECOLOR_FROM_ENV`), as the picker's terminal does (`app::commands`),
+/// unless the user's `nvim_env` sets `COLORTERM`.
 pub(crate) fn app_daemon(command: &mut Command, tab: &str, stamp: Option<String>) {
     match stamp {
         Some(stamp) => command.env(STAMP_ENV, stamp),
@@ -271,9 +272,12 @@ pub(crate) fn app_daemon(command: &mut Command, tab: &str, stamp: Option<String>
         .arg("--cmd")
         .arg("set title titlestring=nvim\\ ·\\ %t")
         .env("HERDR_NVIM_HOST", "app")
-        .env("COLORTERM", "truecolor")
         .env_remove("HC_TERMINAL_ID")
         .env_remove("HC_SCOPE");
+    // `nvim_env` (applied by `nvim_cmd`) may set its own.
+    if !command.get_envs().any(|(key, _)| key == "COLORTERM") {
+        command.env("COLORTERM", "truecolor");
+    }
     let launcher = crate::app::env::AppEnv::from_env()
         .map(|app| crate::app::launch_record::launcher_path(&app.home))
         .filter(|launcher| launcher.is_file());
@@ -958,7 +962,6 @@ mod tests {
         }
         let _env = TestEnv::new();
         let config = Config::default();
-        let old = env::var_os("COLORTERM");
         let termguicolors = |tab: &str, colorterm: Option<&str>| {
             match colorterm {
                 Some(value) => env::set_var("COLORTERM", value),
@@ -971,11 +974,30 @@ mod tests {
             termguicolors("w77:t2", Some("24bit")),
             termguicolors("w77:t3", None),
         ];
-        match old {
-            Some(value) => env::set_var("COLORTERM", value),
-            None => env::remove_var("COLORTERM"),
-        }
         assert_eq!(results, ["1", "1", "0"], "truecolor, 24bit, unset");
+    }
+
+    /// The app's nvim claims truecolor, unless the user's `nvim_env` says
+    /// otherwise.
+    #[test]
+    fn app_daemon_colorterm_defers_to_nvim_env() {
+        let _env = TestEnv::new();
+        let colorterm = |nvim_env: Vec<String>| {
+            let mut command = nvim_cmd(&Sidebar {
+                nvim_env,
+                ..Default::default()
+            });
+            app_daemon(&mut command, "w77:t1", None);
+            command
+                .get_envs()
+                .find(|(key, _)| *key == "COLORTERM")
+                .and_then(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()))
+        };
+        assert_eq!(colorterm(vec![]).as_deref(), Some("truecolor"));
+        assert_eq!(
+            colorterm(vec!["COLORTERM=".to_owned()]).as_deref(),
+            Some("")
+        );
     }
 
     #[test]
