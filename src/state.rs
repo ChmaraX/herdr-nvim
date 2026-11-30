@@ -184,6 +184,27 @@ pub fn sweep_stale_markers() {
     }
 }
 
+/// The sidebar's size when it was last closed, as its share of the tab along
+/// its axis (width for left/right, height for top/bottom): one value for
+/// every tab, kept in `<state dir>/sidebar-size`. `None` when there is none
+/// or it is not a number.
+pub fn load_sidebar_size() -> Option<f64> {
+    fs::read_to_string(state_dir().join("sidebar-size"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+pub fn save_sidebar_size(share: f64) -> Result<()> {
+    let dir = state_dir();
+    fs::create_dir_all(&dir)
+        .with_context(|| format!("failed to create state directory {}", dir.display()))?;
+    let path = dir.join("sidebar-size");
+    fs::write(&path, format!("{share:.3}\n"))
+        .with_context(|| format!("failed to write {}", path.display()))
+}
+
 pub fn load(tab: &str) -> Result<Option<StateFile>> {
     let path = state_path(tab);
     match fs::read(&path) {

@@ -90,6 +90,10 @@ description = "open file from agent output"
 daemon that survives the toggle. Two tabs can show two different files in two
 sidebars. When you close and reopen a sidebar, it loses nothing.
 
+It first opens at half the tab. Resize it like any herdr pane, and it reopens
+at the size it had when you last closed one (as a share of the tab, the same
+in every tab, between 10% and 90%).
+
 A daemon lives as long as its tab. Closing the tab (or its whole workspace)
 stops that nvim right away, along with its LSP servers; unsaved buffers in it
 are discarded. Daemons survive a herdr restart, so restored tabs reattach to

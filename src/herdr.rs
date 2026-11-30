@@ -185,6 +185,28 @@ impl Dir {
     }
 }
 
+/// The way `pane resize` moves a pane's border (`--direction`): herdr moves
+/// the border of the nearest split on that axis by `--amount` (a fraction of
+/// the split) toward this side, so the pane on the other side grows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+impl Edge {
+    fn as_cli_arg(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Up => "up",
+            Self::Down => "down",
+        }
+    }
+}
+
 /// What both hosts answer: the agents, the tabs, and an agent pane's output
 /// and facts. The shared code (picker, daemon inventory and reaping) needs
 /// only these.
@@ -251,6 +273,9 @@ pub trait Layout: Herdr {
     /// moving the layout: `herdr plugin pane open --placement split` inserts
     /// the new pane but does not resync pty winsizes for it or its sibling.
     fn sync_pane_sizes(&mut self, pane: &str) -> Result<()>;
+    /// Moves the border of `pane`'s nearest split on `edge`'s axis toward
+    /// `edge` by `amount`, a fraction of that split (`pane resize`).
+    fn resize_pane(&mut self, pane: &str, edge: Edge, amount: f64) -> Result<()>;
     fn run_in_pane(&mut self, pane: &str, cmd: &str) -> Result<()>;
     fn close_pane(&mut self, pane: &str) -> Result<()>;
     fn pane_alive(&mut self, pane: &str) -> Result<bool>;
@@ -512,6 +537,20 @@ impl Layout for CliHerdr {
         Ok(())
     }
 
+    fn resize_pane(&mut self, pane: &str, edge: Edge, amount: f64) -> Result<()> {
+        Self::run(&args(&[
+            "pane",
+            "resize",
+            "--pane",
+            pane,
+            "--direction",
+            edge.as_cli_arg(),
+            "--amount",
+            &amount.to_string(),
+        ]))?;
+        Ok(())
+    }
+
     fn run_in_pane(&mut self, pane: &str, cmd: &str) -> Result<()> {
         // `herdr pane run` returns empty stdout on success, so it must not go
         // through the JSON-parsing `run` helper.
@@ -730,6 +769,12 @@ impl Layout for MockHerdr {
         // The winsize resync is a geometry-affecting op, so it too must land
         // before the ready marker (see `close_pane`).
         self.probe_marker("marker_exists_at_sync");
+        Ok(())
+    }
+
+    fn resize_pane(&mut self, pane: &str, edge: Edge, amount: f64) -> Result<()> {
+        self.ops
+            .push(format!("resize {pane} {edge:?} amount:{amount:.3}"));
         Ok(())
     }
 
