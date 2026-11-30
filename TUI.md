@@ -254,6 +254,11 @@ run that configuration too. Without it the sidebar is vanilla nvim. The daemon
 still injects this plugin's lua over runtimepath after your config loads
 (VimEnter fallback), so annotations work under any appname.
 
+Colors: the sidebar's nvim has no terminal of its own, so it does what nvim does
+for one: if `$COLORTERM` is `truecolor` or `24bit`, it turns on `termguicolors`
+before your config loads (`set notermguicolors` in your config still wins).
+A tab's nvim keeps its setting until you restart it: `herdr-nvim daemons stop <tab>`.
+
 ## Troubleshooting
 
 ```sh

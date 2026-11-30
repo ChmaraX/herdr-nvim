@@ -215,6 +215,8 @@ fn spawn_daemon(
         .arg("--cmd")
         .arg(format!("set rtp+={}", plugin_root.display()))
         .arg("--cmd")
+        .arg(TRUECOLOR_FROM_ENV)
+        .arg("--cmd")
         .arg(&vim_enter)
         .env("HERDR_WORKSPACE_ID", &workspace)
         .env("HERDR_TAB_ID", tab)
@@ -230,6 +232,15 @@ fn spawn_daemon(
         .id())
 }
 
+/// nvim's own startup turns 'termguicolors' on when `$COLORTERM` says the
+/// terminal has 24-bit color, but only for a UI attached at startup
+/// (`vim/_core/defaults.lua`): a `--headless` daemon has none, and the
+/// sidebar's `--remote-ui` attaches later, so colorschemes would draw their
+/// 256-color fallback. The daemon applies the same rule itself. A `--cmd`
+/// runs before the user's config, so `notermguicolors` there still wins.
+const TRUECOLOR_FROM_ENV: &str =
+    r"if $COLORTERM ==# 'truecolor' || $COLORTERM ==# '24bit' | set termguicolors | endif";
+
 /// The app host's daemon outlives the terminal that started it, so it must
 /// not keep that terminal's identity (`hc` would treat the daemon's sends as
 /// the terminal's), and its Lua calls herdr-nvim back (`HERDR_NVIM_SELF`,
@@ -244,6 +255,9 @@ fn spawn_daemon(
 ///
 /// And it records which runtime it loaded (`STAMP_ENV`, the install's
 /// `runtime-stamp`), so a later install can tell it runs older Lua.
+///
+/// The app's terminals draw 24-bit color, so its nvim claims it
+/// (`TRUECOLOR_FROM_ENV`), as the picker's terminal does (`app::commands`).
 pub(crate) fn app_daemon(command: &mut Command, tab: &str, stamp: Option<String>) {
     match stamp {
         Some(stamp) => command.env(STAMP_ENV, stamp),
@@ -257,6 +271,7 @@ pub(crate) fn app_daemon(command: &mut Command, tab: &str, stamp: Option<String>
         .arg("--cmd")
         .arg("set title titlestring=nvim\\ ·\\ %t")
         .env("HERDR_NVIM_HOST", "app")
+        .env("COLORTERM", "truecolor")
         .env_remove("HC_TERMINAL_ID")
         .env_remove("HC_SCOPE");
     let launcher = crate::app::env::AppEnv::from_env()
@@ -930,6 +945,37 @@ mod tests {
             "w39:t1",
             "daemon must have HERDR_TAB_ID"
         );
+    }
+
+    /// The daemon has no terminal of its own, so it takes truecolor from the
+    /// `$COLORTERM` it inherits, as nvim does for a terminal (#77); without
+    /// that claim it stays on 256 colors.
+    #[test]
+    fn daemon_uses_24_bit_color_only_when_colorterm_claims_it() {
+        if !nvim_available() {
+            eprintln!("skipping: nvim not found on PATH");
+            return;
+        }
+        let _env = TestEnv::new();
+        let config = Config::default();
+        let old = env::var_os("COLORTERM");
+        let termguicolors = |tab: &str, colorterm: Option<&str>| {
+            match colorterm {
+                Some(value) => env::set_var("COLORTERM", value),
+                None => env::remove_var("COLORTERM"),
+            }
+            TestDaemon::spawn(tab, &config).eval("&termguicolors")
+        };
+        let results = [
+            termguicolors("w77:t1", Some("truecolor")),
+            termguicolors("w77:t2", Some("24bit")),
+            termguicolors("w77:t3", None),
+        ];
+        match old {
+            Some(value) => env::set_var("COLORTERM", value),
+            None => env::remove_var("COLORTERM"),
+        }
+        assert_eq!(results, ["1", "1", "0"], "truecolor, 24bit, unset");
     }
 
     #[test]
