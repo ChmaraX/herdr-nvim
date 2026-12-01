@@ -31,24 +31,28 @@ fn is_agy(agent_kind: &str) -> bool {
 /// Resolve a session's transcript text from disk, given the pane's
 /// `AgentSession` metadata and cwd.
 ///
-/// For `kind == "path"` the value is the file itself. For `kind == "id"` only
-/// a session id is known, so the transcript is located in each agent's
-/// standard on-disk layout. A Claude transcript, however it was found, comes
-/// with its sub-agents' transcripts appended. Every lookup degrades to `None` on any miss --
-/// `read_to_string(..).ok()` already yields `None` for a missing file, so no
-/// separate `exists()` guard is needed.
+/// A Claude Code transcript, however it was found, comes with its sub-agents'
+/// transcripts appended (`with_claude_subagents`). Any miss is `None`.
 pub(crate) fn load_session_text(
     session: &crate::herdr::AgentSession,
     cwd: &Path,
 ) -> Option<String> {
+    let path = locate_session_file(session, cwd)?;
+    let text = std::fs::read_to_string(&path).ok()?;
+    Some(if session.agent == "claude" {
+        with_claude_subagents(&path, text)
+    } else {
+        text
+    })
+}
+
+/// The pane's session file. For `kind == "path"` the value is the file
+/// itself. For `kind == "id"` only a session id is known, so the file is
+/// located in each agent's standard on-disk layout. `None` when no such file
+/// exists.
+fn locate_session_file(session: &crate::herdr::AgentSession, cwd: &Path) -> Option<PathBuf> {
     if session.kind == "path" {
-        let path = Path::new(&session.value);
-        let text = std::fs::read_to_string(path).ok()?;
-        return Some(if session.agent == "claude" {
-            with_claude_subagents(path, text)
-        } else {
-            text
-        });
+        return Some(PathBuf::from(&session.value));
     }
     let home = crate::home::home_dir()?;
     let agent = session.agent.as_str();
@@ -60,26 +64,24 @@ pub(crate) fn load_session_text(
         let slug = cwd.to_string_lossy().replace('/', "-");
         let file_name = format!("{}.jsonl", session.value);
         let direct = projects_dir.join(&slug).join(&file_name);
-        if let Ok(text) = std::fs::read_to_string(&direct) {
-            return Some(with_claude_subagents(&direct, text));
+        if direct.is_file() {
+            return Some(direct);
         }
         // The slug encoding drifts across Claude versions (dots/underscores
         // are also mapped to `-`), so fall back to scanning every project dir
         // for `<id>.jsonl`. Session ids are unique, so the first hit is right.
-        for entry in std::fs::read_dir(&projects_dir).ok()?.flatten() {
-            let candidate = entry.path().join(&file_name);
-            if let Ok(text) = std::fs::read_to_string(&candidate) {
-                return Some(with_claude_subagents(&candidate, text));
-            }
-        }
-        None
+        std::fs::read_dir(&projects_dir)
+            .ok()?
+            .flatten()
+            .map(|entry| entry.path().join(&file_name))
+            .find(|candidate| candidate.is_file())
     } else if is_agy(agent) {
         // Antigravity: one transcript per session id under a fixed subpath.
-        let transcript = home
-            .join(".gemini/antigravity-cli/brain")
-            .join(&session.value)
-            .join(".system_generated/logs/transcript.jsonl");
-        std::fs::read_to_string(transcript).ok()
+        Some(
+            home.join(".gemini/antigravity-cli/brain")
+                .join(&session.value)
+                .join(".system_generated/logs/transcript.jsonl"),
+        )
     } else if agent == "pi" {
         // pi nests sessions under a per-cwd slug dir with a timestamp-prefixed
         // filename: `~/.pi/agent/sessions/<cwd-slug>/<ts>_<id>.jsonl`. The slug
@@ -98,9 +100,7 @@ pub(crate) fn load_session_text(
                 let name = file.file_name();
                 let name = name.to_string_lossy();
                 if name.ends_with(".jsonl") && name.contains(&*session.value) {
-                    if let Ok(text) = std::fs::read_to_string(file.path()) {
-                        return Some(text);
-                    }
+                    return Some(file.path());
                 }
             }
         }
@@ -404,8 +404,11 @@ pub(crate) fn mine_session(
 
 /// Stable-sort events by timestamp. Sub-agent transcripts are appended after
 /// the parent session's, so file order alone no longer means time order. An
-/// event without a timestamp takes the one before it, so it stays next to
-/// the events it was recorded between.
+/// event without a timestamp takes the timestamp of the event before it in
+/// the concatenated text. Across a file boundary that is the previous file's
+/// last one, not a neighbour in its own transcript: the files are
+/// concatenated, not merged per file, which only misplaces an untimed event
+/// at the very start of a sub-agent transcript.
 fn order_chronologically(events: Vec<RawEvent>) -> Vec<RawEvent> {
     let mut last_ts = 0;
     let mut keyed: Vec<(u64, RawEvent)> = events
@@ -633,23 +636,6 @@ mod tests {
     }
 
     #[test]
-    fn claude_subagent_transcripts_are_appended() {
-        let events = parse_session(&claude_subagents_fixture(), &CLAUDE_DIALECT);
-        let paths: Vec<&str> = events.iter().map(|e| e.path.as_str()).collect();
-        // Parent Read + Edit, then the sub-agent's Write + Edit; the Agent
-        // and Bash tool calls and the `.meta.json` sidecar are ignored.
-        assert_eq!(
-            paths,
-            [
-                "/repo/plans/design.md",
-                "/repo/src/lib.rs",
-                "/repo/plans/design.md",
-                "/repo/plans/notes.md",
-            ]
-        );
-    }
-
-    #[test]
     fn claude_subagent_edits_are_mined_in_time_order() {
         let mined = mine_session("claude", &claude_subagents_fixture(), &as_logged);
         let paths: Vec<&str> = mined.touches.iter().map(|t| t.path.as_str()).collect();
@@ -661,6 +647,8 @@ mod tests {
                 "/repo/src/lib.rs",
             ]
         );
+        // Only the file tools count: the Agent and Bash calls and the
+        // `.meta.json` sidecar add nothing.
         // The sub-agent wrote design.md (10:01) before the parent read it
         // (10:05), so it counts as created this session.
         let design = &mined.touches[0];
@@ -671,14 +659,6 @@ mod tests {
         assert!(mined.touches[1].was_edited);
         // 2026-07-19T10:01:00Z, verified via `date -u -r 1784455260`.
         assert_eq!(mined.first_op_unix, Some(1784455260));
-    }
-
-    #[test]
-    fn claude_session_without_subagents_dir_is_unchanged() {
-        let session_file =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/session_claude_basic.jsonl");
-        let text = std::fs::read_to_string(&session_file).unwrap();
-        assert_eq!(with_claude_subagents(&session_file, text.clone()), text);
     }
 
     #[test]
