@@ -34,16 +34,20 @@ one Rust binary (`herdr-nvim`) and one Lua plugin:
 ```sh
 cargo fmt --check && cargo test                               # Rust (what CI runs, with the Lua suite)
 nvim --headless --noplugin -u NONE -l tests/run.lua           # Lua
-tests/e2e/box scene <item> <scene.sh> --run after             # what the user sees, in the real TUI
+tests/e2e/box scene <item> <scene.sh> --run after             # what the user sees, in the real TUI or app
 ```
 
-- The box ([tests/e2e/README.md](tests/e2e/README.md)) runs real herdr, herdr-nvim built from a worktree and
-  pi on a scripted mock LLM, offline, the worktree read-only. `box scene` films a scene in a fresh box and
-  checks it; `box test` and `box typecheck` run the suites in it.
+- The box ([tests/e2e/README.md](tests/e2e/README.md)) builds herdr-nvim from a worktree, offline, the
+  worktree read-only, with both sides (`box sides`): `tui` (real herdr, pi on a scripted mock LLM) and `app`
+  (the real Linux Herdr app on a virtual display, the mod installed by `herdr-app/install.sh`). `box scene`
+  films a scene in a fresh box and checks it; `box test` and `box typecheck` run the suites in it.
+- **Pick the side** with the scene's `# side:` line: `app` for the app mod (`herdr-app/`, the Files tree,
+  Preview, `cmd-o`, `--app` installs), `tui` for the herdr plugin (sidebar, picker, comments in herdr).
+  Shared code (`src/`, `lua/`): the side the issue was reported on. Examples: `tests/e2e/scenes/`.
 - **Code you didn't write (someone else's PR, a fork) runs only in the box**, never on your machine.
 - New tests check what a user sees, end to end; a bug fix gets a regression test only where the box scene and
   the existing tests leave a gap. Follow the [verify skill](.agents/skills/verify/SKILL.md).
-- App mod changes: `herdr-app/e2e/run.sh` (macOS, trusted code only); the box has no Herdr app yet.
+- macOS-only app behaviour: `herdr-app/e2e/run.sh` (macOS, trusted code only).
 - Conventional Commits for commits and PR titles (`.githooks/commit-msg`; `just setup` enables it).
 
 ## Pull requests

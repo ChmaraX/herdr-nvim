@@ -94,7 +94,7 @@ mkdir -p "$HERDR_APP_HOME" "$root/work"
 printf '{"frame.welcomed": true, "layout": "main"}\n' > "$HERDR_APP_HOME/shared.json"
 version=$(plutil -extract CFBundleShortVersionString raw "${app_bin%/MacOS/*}/Info.plist" 2>/dev/null || true)
 echo "{\"last_run\": \"$version\", \"presented\": []}" > "$HERDR_APP_HOME/update-notes.json" # no "Updated" toast
-H() { "$app_bin" "$@"; }
+. "$here/lib.sh"
 app_pid=
 
 cleanup() {
@@ -142,44 +142,14 @@ files_button() { # exactly what the tab bar's Files button runs (mods/tabs/main.
   H do layout.select '{"stack":"panel-body","child":"files"}' >/dev/null
   H do layout.show '{"id":"panel"}' >/dev/null
 }
-# jget KEY: the KEY field of the JSON object on stdin.
-jget() { "$py" -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1"; }
 focused_pane() { H status | jget focused_pane; }
 focus_is() { [ "$(focused_pane)" = "$(pane_of "$1")" ]; }
-pane_of() { # the pane showing a terminal
-  H ls | "$py" -c 'import json,sys
-for s in json.load(sys.stdin)["spaces"]:
-  for t in s["tabs"]:
-    for x in t["terminals"]:
-      if x["terminal"] == sys.argv[1]: print(x["pane"])' "$1"
-}
-sidebars_of() { # the live sidebar terminals of a tab id, one a line
-  hc ls --json --label "herdr-nvim.sidebar=$1" | "$py" -c 'import json,sys; [print(t["address"]) for t in json.load(sys.stdin)["terminals"] if t["state"]=="live"]'
-}
-sidebar_of() { # the tab's nvim pane: its sidebar terminal a pane shows
-  local t
-  for t in $(sidebars_of "$1"); do [ -n "$(pane_of "$t")" ] && { echo "$t"; return 0; }; done
-  return 1
-}
 parked_of() { # the tab's parked nvim: running, in no pane
   local t
   for t in $(sidebars_of "$1"); do [ -z "$(pane_of "$t")" ] && { echo "$t"; return 0; }; done
   return 1
 }
 now_ms() { "$py" -c 'import time; print(int(time.time() * 1000))'; }
-# sock_of <space> <tab>: the tab daemon's socket, waited for (up to 15 s:
-# a daemon makes it a moment after the pane opens); fails without one.
-sock_of() {
-  local s i
-  for i in $(seq 1 60); do
-    s=$(ls "$root"/run/app/*"${2:0:12}".sock 2>/dev/null | head -1 || true)
-    [ -S "$s" ] && { echo "$s"; return 0; }
-    sleep 0.25
-  done
-  return 1
-}
-bounded() { perl -e 'alarm shift; exec @ARGV' "$@"; } # bounded <seconds> <command...>
-nvim_eval() { bounded 5 nvim --headless --server "$1" --remote-expr "$2" 2>/dev/null; }
 daemon_pid() { nvim_eval "$1" 'getpid()'; }
 eval_has() { nvim_eval "$1" "$2" | grep -q -- "$3"; } # eval_has <socket> <expr> <pattern>
 eval_is() { [ "$(nvim_eval "$1" "$2")" = "$3" ]; }    # eval_is <socket> <expr> <value>
@@ -316,7 +286,6 @@ print("  files:", json.dumps(find(l,"files")["content"]), " panel:", find(l,"pan
 H status | grep -q '"errors": \[\]' || fail "the app reports errors: $(H status)"
 
 # --- the flows ----------------------------------------------------------------
-. "$here/lib.sh"
 # The tab bar's buttons are the app's setting `workspace.panels` (shared.json,
 # written a moment after a change).
 files_button_shown() { "$py" -c 'import json,sys; sys.exit(0 if "files" in (json.load(open(sys.argv[1])).get("workspace.panels") or ["files"]) else 1)' "$HERDR_APP_HOME/shared.json"; }

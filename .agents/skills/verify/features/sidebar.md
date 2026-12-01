@@ -9,6 +9,7 @@ A full-height nvim on one side of the herdr tab. One key toggles it, and each ta
 - per-tab nvim: each tab has its own hidden nvim. After close and reopen, the buffers, cursor and pending comments are still there. Two tabs can show different files.
 - auto-cleanup: closing a tab or a workspace stops that tab's nvim and discards unsaved buffers. A hung nvim, or one still running 10 s after it was told to quit, is killed by its pid. After a herdr restart, tabs that come back reattach to their nvim, and nvims whose tab is gone are stopped.
 - nvim config: `nvim_bin` sets the nvim binary (needs nvim ≥ 0.10). `nvim_env = ["NVIM_APPNAME=myapp"]` loads the user's config; without it the sidebar runs vanilla nvim. `:Herdr` and the default keymaps work either way.
+- colors: like plain nvim in a terminal, the tab's nvim turns on `termguicolors` (24-bit colors) when `$COLORTERM` is `truecolor` or `24bit` where it starts, before the user's config, which can still turn it off. Without that claim it stays on 256 colors. A running nvim keeps its setting until `herdr-nvim daemons stop <tab>`. In the box: `nvim --server /tmp/herdr-nvim/w1_t1.sock --remote-expr '&termguicolors'` is `1` (herdr gives its panes `COLORTERM=truecolor`).
 
 ## How to get to it (user POV)
 
