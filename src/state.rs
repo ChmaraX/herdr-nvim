@@ -184,25 +184,42 @@ pub fn sweep_stale_markers() {
     }
 }
 
-/// The sidebar's size when it was last closed, as its share of the tab along
-/// its axis (width for left/right, height for top/bottom): one value for
-/// every tab, kept in `<state dir>/sidebar-size`. `None` when there is none
+/// The remembered sidebar size is kept in this range, so a sidebar dragged
+/// almost shut or over the whole tab never reopens that way.
+const MIN_SIDEBAR_SHARE: f64 = 0.1;
+const MAX_SIDEBAR_SHARE: f64 = 0.9;
+
+/// The sidebar's size when it was last closed, as its share of the tab
+/// across its split (its width beside the other panes, its height above or
+/// below them): one value for every tab and for both hosts, kept in
+/// `<state dir>/sidebar-size`, within 0.1..=0.9. `None` when there is none
 /// or it is not a number.
 pub fn load_sidebar_size() -> Option<f64> {
-    fs::read_to_string(state_dir().join("sidebar-size"))
+    let share: f64 = fs::read_to_string(state_dir().join("sidebar-size"))
         .ok()?
         .trim()
         .parse()
-        .ok()
+        .ok()?;
+    share
+        .is_finite()
+        .then(|| share.clamp(MIN_SIDEBAR_SHARE, MAX_SIDEBAR_SHARE))
 }
 
+/// Remember `share` (clamped) as the next sidebar's size. Written whole
+/// (temp file, then rename) so another tab's open never reads half a file.
 pub fn save_sidebar_size(share: f64) -> Result<()> {
+    if !share.is_finite() {
+        return Ok(());
+    }
     let dir = state_dir();
     fs::create_dir_all(&dir)
         .with_context(|| format!("failed to create state directory {}", dir.display()))?;
     let path = dir.join("sidebar-size");
-    fs::write(&path, format!("{share:.3}\n"))
-        .with_context(|| format!("failed to write {}", path.display()))
+    let tmp = dir.join(format!("sidebar-size.{}.tmp", std::process::id()));
+    let share = share.clamp(MIN_SIDEBAR_SHARE, MAX_SIDEBAR_SHARE);
+    fs::write(&tmp, format!("{share:.3}\n"))
+        .with_context(|| format!("failed to write {}", tmp.display()))?;
+    fs::rename(&tmp, &path).with_context(|| format!("failed to replace {}", path.display()))
 }
 
 pub fn load(tab: &str) -> Result<Option<StateFile>> {
