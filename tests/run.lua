@@ -17,9 +17,11 @@ for _, f in ipairs(files) do dofile(f) end
 
 local failed = 0
 for _, t in ipairs(T._tests) do
+  local t0 = vim.uv.hrtime()
   local ok, err = pcall(t.fn)
-  if ok then print("PASS " .. t.name)
-  else failed = failed + 1; print("FAIL " .. t.name .. ": " .. tostring(err)) end
+  local ms = string.format("%.1fms", (vim.uv.hrtime() - t0) / 1e6)
+  if ok then print("PASS " .. t.name .. " (" .. ms .. ")")
+  else failed = failed + 1; print("FAIL " .. t.name .. " (" .. ms .. ")\n  " .. tostring(err)) end
 end
 print(string.format("%d/%d passed", #T._tests - failed, #T._tests))
 os.exit(failed == 0 and 0 or 1)
