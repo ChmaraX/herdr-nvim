@@ -1,5 +1,39 @@
-# Helpers of run.sh's checks (sourced once the app, the tabs and the install
-# are set up; every value they read is run.sh's, read when called).
+# Helpers of run.sh's checks, and the readers the test box's app side uses
+# (tests/e2e/image/bin/app). Functions only: every value they read ($py, $H,
+# $app_bin, $here, $tab_a, HERDR_APP_HOME, HERDR_NVIM_RUNTIME_DIR) is the
+# caller's, read when called.
+
+H() { "$app_bin" "$@"; }
+# jget KEY: the KEY field of the JSON object on stdin.
+jget() { "$py" -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1"; }
+pane_of() { # the pane showing a terminal
+  H ls | "$py" -c 'import json,sys
+for s in json.load(sys.stdin)["spaces"]:
+  for t in s["tabs"]:
+    for x in t["terminals"]:
+      if x["terminal"] == sys.argv[1]: print(x["pane"])' "$1"
+}
+sidebars_of() { # the live sidebar terminals of a tab id, one a line
+  hc ls --json --label "herdr-nvim.sidebar=$1" | "$py" -c 'import json,sys; [print(t["address"]) for t in json.load(sys.stdin)["terminals"] if t["state"]=="live"]'
+}
+sidebar_of() { # the tab's nvim pane: its sidebar terminal a pane shows
+  local t
+  for t in $(sidebars_of "$1"); do [ -n "$(pane_of "$t")" ] && { echo "$t"; return 0; }; done
+  return 1
+}
+# sock_of <space> <tab>: the tab daemon's socket, waited for (up to 15 s:
+# a daemon makes it a moment after the pane opens); fails without one.
+sock_of() {
+  local s i
+  for i in $(seq 1 60); do
+    s=$(ls "$HERDR_NVIM_RUNTIME_DIR"/app/*"${2:0:12}".sock 2>/dev/null | head -1 || true)
+    [ -S "$s" ] && { echo "$s"; return 0; }
+    sleep 0.25
+  done
+  return 1
+}
+bounded() { perl -e 'alarm shift; exec @ARGV' "$@"; } # bounded <seconds> <command...>
+nvim_eval() { bounded 5 nvim --headless --server "$1" --remote-expr "$2" 2>/dev/null; }
 
 probe() { "$py" "$here/probe.py" "$app_bin"; }
 panel_is() { [ "$(probe | jget panel)" = "$1" ]; }
