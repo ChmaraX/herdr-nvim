@@ -5,7 +5,7 @@
 //! files.
 
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum RawOp {
@@ -33,7 +33,8 @@ fn is_agy(agent_kind: &str) -> bool {
 ///
 /// For `kind == "path"` the value is the file itself. For `kind == "id"` only
 /// a session id is known, so the transcript is located in each agent's
-/// standard on-disk layout. Every lookup degrades to `None` on any miss --
+/// standard on-disk layout. A Claude transcript, however it was found, comes
+/// with its sub-agents' transcripts appended. Every lookup degrades to `None` on any miss --
 /// `read_to_string(..).ok()` already yields `None` for a missing file, so no
 /// separate `exists()` guard is needed.
 pub(crate) fn load_session_text(
@@ -41,7 +42,13 @@ pub(crate) fn load_session_text(
     cwd: &Path,
 ) -> Option<String> {
     if session.kind == "path" {
-        return std::fs::read_to_string(&session.value).ok();
+        let path = Path::new(&session.value);
+        let text = std::fs::read_to_string(path).ok()?;
+        return Some(if session.agent == "claude" {
+            with_claude_subagents(path, text)
+        } else {
+            text
+        });
     }
     let home = crate::home::home_dir()?;
     let agent = session.agent.as_str();
@@ -314,8 +321,11 @@ pub(crate) struct Mined {
 /// empty `Mined` -- never a crash or misparse, so callers can always fall
 /// through to the git/scrape layers (brief).
 ///
-/// Reduction rule: scan `RawEvent`s in file order (== chronological, oldest
-/// first, since JSONL is append-only). For each path, remember the *first*
+/// Reduction rule: scan `RawEvent`s oldest first. For pi and agy that is
+/// file order (JSONL is append-only); a Claude text also carries its
+/// sub-agents' transcripts appended after the session's own
+/// (`load_session_text`), so its events are first put in time order
+/// (`order_chronologically`), before any path is resolved. For each path, remember the *first*
 /// op seen (`newly_created = first_op == RawOp::Write`), whether *any*
 /// Edit/Write event was seen (`was_edited`), and the *latest* `unix_ts`
 /// among *all* its events, read or edit/write alike (`last_touch_unix`).
@@ -609,11 +619,17 @@ mod tests {
         assert_eq!(touch.last_touch_unix, Some(1784718480));
     }
 
+    /// The fixture session as the picker loads it when the session arrives
+    /// as a file path (the Herdr app always reports Claude sessions so).
     fn claude_subagents_fixture() -> String {
         let session_file = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/claude_subagents/sess-1.jsonl");
-        let text = std::fs::read_to_string(&session_file).unwrap();
-        with_claude_subagents(&session_file, text)
+        let session = crate::herdr::AgentSession {
+            agent: "claude".to_owned(),
+            kind: "path".to_owned(),
+            value: session_file.to_string_lossy().into_owned(),
+        };
+        load_session_text(&session, Path::new("/repo")).unwrap()
     }
 
     #[test]
@@ -635,7 +651,7 @@ mod tests {
 
     #[test]
     fn claude_subagent_edits_are_mined_in_time_order() {
-        let mined = mine_session("claude", &claude_subagents_fixture());
+        let mined = mine_session("claude", &claude_subagents_fixture(), &as_logged);
         let paths: Vec<&str> = mined.touches.iter().map(|t| t.path.as_str()).collect();
         assert_eq!(
             paths,
