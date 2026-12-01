@@ -8,8 +8,9 @@
 //!   any) writes a [`Handoff`] to a temp file and opens the picker popup.
 //! * **Phase 2 (finisher)** — `herdr-nvim pick-file --finish <handoff>`. Spawned
 //!   detached by the picker once the user picks. Ensures the sidebar is open in
-//!   the invoking tab, opens the chosen file in that tab's nvim daemon, focuses
-//!   the sidebar, and deletes the handoff file.
+//!   the invoking tab, opens the first chosen file in that tab's nvim daemon
+//!   (adding any others to its buffer list), focuses the sidebar, and deletes
+//!   the handoff file.
 //!
 //! Only the pure selection rule [`target_agent_pane`] is unit tested; the two
 //! phases are exercised by the e2e suites (TUI and `herdr-app/e2e`).
@@ -142,7 +143,7 @@ fn start_pick() -> Result<()> {
 
     let handoff = Handoff {
         candidates,
-        chosen: None,
+        chosen: Vec::new(),
         workspace: ctx.workspace.clone(),
         tab: ctx.tab.clone(),
         focused_pane: ctx.focused_pane.clone(),
@@ -255,13 +256,27 @@ fn act_on_pick(handoff_path: &str) -> Result<()> {
         serde_json::from_str(&raw).with_context(|| format!("parsing handoff {handoff_path}"))?;
 
     // No selection (overlay dismissed): nothing to do.
-    let Some(chosen) = handoff.chosen else {
+    let Some((&chosen, rest)) = handoff.chosen.split_first() else {
         return Ok(());
     };
-    let candidate = handoff
-        .candidates
-        .get(chosen)
-        .with_context(|| format!("handoff chosen index {chosen} out of range"))?;
+    let candidate_at = |index: usize| {
+        handoff
+            .candidates
+            .get(index)
+            .with_context(|| format!("handoff chosen index {index} out of range"))
+    };
+    let candidate = candidate_at(chosen)?;
+    // The rest are best-effort: a bad index is logged (finisher.log), not fatal.
+    let background: Vec<_> = rest
+        .iter()
+        .filter_map(|&index| match candidate_at(index) {
+            Ok(c) => Some((c.path.clone(), c.line)),
+            Err(error) => {
+                eprintln!("herdr-nvim: {error:#}");
+                None
+            }
+        })
+        .collect();
 
     let ctx = Ctx {
         workspace: handoff.workspace.clone(),
@@ -272,18 +287,25 @@ fn act_on_pick(handoff_path: &str) -> Result<()> {
         // independent cwd lookup.
         cwd: PathBuf::from(&handoff.cwd),
     };
-    open_in_sidebar(&ctx, &candidate.path, candidate.line).map(drop)
+    open_in_sidebar(&ctx, &candidate.path, candidate.line, &background).map(drop)
 }
 
 /// Ensure the sidebar is open in `ctx.tab`, open `path` (optionally at
-/// `line`) in that tab's nvim daemon, and focus the sidebar. Shared by the
-/// pick-file finisher above and (from a later task) `open-link`'s Ctrl+click
+/// `line`) in that tab's nvim daemon, and focus the sidebar. `background`
+/// paths (each with an optional line) are also added to the buffer list
+/// without being shown (Ctrl-o in the picker); best-effort, like the focus.
+/// Shared by the pick-file finisher above and `open-link`'s Ctrl+click
 /// handler — one behavior, two entry points.
 ///
 /// A failure is also shown as a herdr notification: the user just picked or
 /// clicked a file, and the finisher's stderr goes nowhere.
-pub(crate) fn open_in_sidebar(ctx: &Ctx, path: &str, line: Option<u32>) -> Result<Opened> {
-    open_in_sidebar_at(ctx, path, line, None, true).inspect_err(|error| {
+pub(crate) fn open_in_sidebar(
+    ctx: &Ctx,
+    path: &str,
+    line: Option<u32>,
+    background: &[(String, Option<u32>)],
+) -> Result<Opened> {
+    open_files(ctx, path, line, None, true, background).inspect_err(|error| {
         notify(&format!("Could not open {path}: {error:#}"));
     })
 }
@@ -297,22 +319,39 @@ pub(crate) fn open_in_sidebar_at(
     col: Option<u32>,
     focus: bool,
 ) -> Result<Opened> {
+    open_files(ctx, path, line, col, focus, &[])
+}
+
+fn open_files(
+    ctx: &Ctx,
+    path: &str,
+    line: Option<u32>,
+    col: Option<u32>,
+    focus: bool,
+    background: &[(String, Option<u32>)],
+) -> Result<Opened> {
     let host = host::ops();
     // A file nvim can't show (an image), shown rendered where the host can.
+    // The other files still go to the tab's nvim, started if need be.
     if host.preview(ctx, path)? {
+        if !background.is_empty() {
+            let config = config::load();
+            match daemon::plugin_root().and_then(|root| {
+                daemon::ensure_daemon(&ctx.tab, &root, &config, &host.nvim_folder(ctx))
+            }) {
+                Ok(socket) => add_buffers_logged(&socket, background, &config.sidebar),
+                Err(error) => eprintln!("herdr-nvim: {error:#}"),
+            }
+        }
         return Ok(Opened::default());
     }
     let config = config::load();
     // nvim's pane is open: its daemon runs, the open is the check (bounded,
     // unstuck if needed): no health check first.
     if let Some(pane) = host.shown_sidebar(ctx) {
-        open_in_nvim(
-            &daemon::registry::socket_path(&ctx.tab),
-            path,
-            line,
-            col,
-            &config.sidebar,
-        )?;
+        let socket = daemon::registry::socket_path(&ctx.tab);
+        open_in_nvim(&socket, path, line, col, &config.sidebar)?;
+        add_buffers_logged(&socket, background, &config.sidebar);
         if focus {
             host.focus(&pane);
         }
@@ -328,10 +367,72 @@ pub(crate) fn open_in_sidebar_at(
     let opened = host.ensure_sidebar(ctx)?;
 
     open_in_nvim(&socket, path, line, col, &config.sidebar)?;
+    add_buffers_logged(&socket, background, &config.sidebar);
     if focus {
         host.focus(&opened.pane);
     }
     Ok(opened)
+}
+
+/// Runs each command in its own `pcall`, so one failure (say, an exception
+/// from a user's `BufAdd` autocmd) never stops the rest, and returns one
+/// `<command>: <error>` line per failure, or "" when every command ran.
+const PCALL_EACH_LUA: &str = "(function(cmds) local failed = {} for _, c in ipairs(cmds) do local ok, err = pcall(vim.cmd, c) if not ok then table.insert(failed, c .. ': ' .. tostring(err)) end end return table.concat(failed, \"\\n\") end)(_A)";
+
+/// Expression that runs `:badd [+line] <path>` for every path through
+/// [`PCALL_EACH_LUA`]. `:badd` lists a buffer without reading the file (nvim
+/// reads it on first visit, landing on `line`) and skips paths already
+/// listed, so files the daemon already has open are left alone. Paths go in
+/// as Vimscript string literals and through `fnameescape()`, so spaces and
+/// specials need no escaping here.
+fn badd_expr(paths: &[(String, Option<u32>)]) -> String {
+    let commands = paths
+        .iter()
+        .map(|(path, line)| {
+            let line = line.map(|line| format!("+{line} ")).unwrap_or_default();
+            format!(
+                "'badd {line}' .. fnameescape({})",
+                daemon::vim_string_literal(path)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "luaeval({}, [{commands}])",
+        daemon::vim_string_literal(PCALL_EACH_LUA)
+    )
+}
+
+/// Add `paths` to the daemon's buffer list in one bounded request, without
+/// changing the current window. A no-op for an empty list. The error names
+/// each `:badd` nvim rejected, with why; the others are still added.
+fn add_buffers(
+    socket: &Path,
+    paths: &[(String, Option<u32>)],
+    sidebar: &crate::config::Sidebar,
+) -> Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let reply = daemon::remote_expr(socket, &badd_expr(paths), sidebar, OPEN_TIMEOUT)?;
+    let failed = daemon::answer(socket, reply, OPEN_TIMEOUT)
+        .with_context(|| format!("failed to add {} buffers to the sidebar", paths.len()))?;
+    if !failed.is_empty() {
+        bail!("some buffers were not added to the sidebar:\n{failed}");
+    }
+    Ok(())
+}
+
+/// [`add_buffers`], best-effort: the shown file is already open, so a failure
+/// goes to stderr (the finisher's `finisher.log`), never fails the open.
+fn add_buffers_logged(
+    socket: &Path,
+    paths: &[(String, Option<u32>)],
+    sidebar: &crate::config::Sidebar,
+) {
+    if let Err(error) = add_buffers(socket, paths, sidebar) {
+        eprintln!("herdr-nvim: {error:#}");
+    }
 }
 
 /// Open `path` (optionally at `line`) in the headless nvim daemon on `socket`.
@@ -453,7 +554,9 @@ mod tests {
     use std::collections::VecDeque;
 
     use super::*;
+    use crate::config::Config;
     use crate::herdr::{AgentInfo, MockHerdr};
+    use crate::test_support::{nvim_available, TestDaemon, TestEnv};
 
     fn agent(pane_id: &str, tab_id: &str, focused: bool) -> AgentInfo {
         AgentInfo {
@@ -565,7 +668,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let out_of_range = Handoff {
             candidates: Vec::new(),
-            chosen: Some(3),
+            chosen: vec![3],
             workspace: "w1".into(),
             tab: "w1:t1".into(),
             focused_pane: "w1:p1".into(),
@@ -585,6 +688,91 @@ mod tests {
             assert!(!path.exists(), "{name}: handoff left behind");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn add_buffers_keeps_going_past_a_failing_path_and_names_it() {
+        if !nvim_available() {
+            eprintln!("skipping: nvim not found on PATH");
+            return;
+        }
+        let env = TestEnv::new();
+        let config = Config::default();
+        let daemon = TestDaemon::spawn("w62:t2", &config);
+        let paths: Vec<(String, Option<u32>)> = ["broken.rs", "fine.rs"]
+            .iter()
+            .map(|name| {
+                let path = env.dir.join(name);
+                std::fs::write(&path, "").unwrap();
+                (path.to_string_lossy().into_owned(), None)
+            })
+            .collect();
+        daemon.eval(r#"execute('autocmd BufAdd */broken.rs throw "boom"')"#);
+
+        let error = add_buffers(&daemon.socket, &paths, &config.sidebar).unwrap_err();
+
+        let error = format!("{error:#}");
+        assert!(error.contains("boom"), "{error}");
+        assert!(
+            error.contains("broken.rs"),
+            "the error names the path: {error}"
+        );
+        assert!(!error.contains("fine.rs"), "{error}");
+        assert_eq!(
+            daemon.eval(&format!(
+                "buflisted(bufnr({}))",
+                daemon::vim_string_literal(&paths[1].0)
+            )),
+            "1",
+            "fine.rs must still be added"
+        );
+    }
+
+    #[test]
+    fn add_buffers_lists_missing_files_and_keeps_the_shown_one() {
+        if !nvim_available() {
+            eprintln!("skipping: nvim not found on PATH");
+            return;
+        }
+        let env = TestEnv::new();
+        let config = Config::default();
+        let daemon = TestDaemon::spawn("w62:t1", &config);
+        let paths: Vec<(String, Option<u32>)> = [
+            ("shown.rs", None),
+            ("with space's.rs", None),
+            ("fresh.rs", Some(2)),
+        ]
+        .iter()
+        .map(|&(name, line)| {
+            let path = env.dir.join(name);
+            std::fs::write(&path, "one\ntwo\nthree\n").unwrap();
+            (path.to_string_lossy().into_owned(), line)
+        })
+        .collect();
+        let shown = daemon::vim_string_literal(&paths[0].0);
+        let fresh = daemon::vim_string_literal(&paths[2].0);
+
+        daemon.eval(&format!(
+            "execute('noswapfile edit ' .. fnameescape({shown}))"
+        ));
+        add_buffers(&daemon.socket, &paths, &config.sidebar).unwrap();
+        add_buffers(&daemon.socket, &paths, &config.sidebar).unwrap();
+
+        // By tail: buffer names may resolve the temp dir's symlinks (macOS).
+        for name in ["shown.rs", "with space''s.rs", "fresh.rs"] {
+            assert_eq!(
+                daemon.eval(&format!(
+                    "len(filter(getbufinfo({{'buflisted': 1}}), {{_, b -> fnamemodify(b.name, ':t') ==# '{name}'}}))"
+                )),
+                "1",
+                "{name} must be listed exactly once"
+            );
+        }
+        assert_eq!(daemon.eval("expand('%:t')"), "shown.rs");
+        assert_eq!(daemon.eval(&format!("bufloaded({fresh})")), "0");
+
+        daemon.eval(&format!("execute('noswapfile buffer ' .. bufnr({fresh}))"));
+        assert_eq!(daemon.eval("line('.')"), "2");
     }
 
     #[test]

@@ -242,7 +242,7 @@ pub(crate) fn open_link() -> Result<()> {
                 mentioned_line(&text, &ctx.cwd, &resolved)
             })
     });
-    bridge::open_in_sidebar(&ctx, &resolved.to_string_lossy(), line).map(drop)
+    bridge::open_in_sidebar(&ctx, &resolved.to_string_lossy(), line, &[]).map(drop)
 }
 
 #[cfg(test)]

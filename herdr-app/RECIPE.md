@@ -67,7 +67,8 @@ and keeps the Neovim it downloaded (it says where).
   scroll; "Drawing diagram…" in `dim` until it lands; a broken one shows
   Mermaid's error in `ansi1` above its code.
 - **Picker** (`cmd-o`): an 820×470 dialog, "Open file from agent output" on a
-  38px `chrome` bar with its keys as keycaps. Below it, a terminal picker:
+  38px `chrome` bar with its keys as keycaps (move, ⏎ open in nvim, ^O
+  open all, ^U clear, esc close). Below it, a terminal picker:
   the agent's files newest first, then uncommitted git changes with `+N -M`
   and ages; typing fuzzy-searches the whole repo.
 - **Cards**: "nvim is ready", once after the first nvim pane, with the keys

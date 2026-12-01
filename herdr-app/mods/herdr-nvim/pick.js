@@ -76,6 +76,7 @@ export class PickBar {
       .child(div().flex_1())
       .child(keyChip(t, ["↑", "↓"], "move"))
       .child(keyChip(t, ["⏎"], "open in nvim"))
+      .child(keyChip(t, ["^O"], "open all"))
       .child(keyChip(t, ["^U"], "clear"))
       .child(keyChip(t, ["esc"], "close"));
   }
