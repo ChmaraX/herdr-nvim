@@ -144,6 +144,9 @@ The tree's keys (LazyVim's Snacks explorer defaults; `?` lists them):
   back finds them still there. Link references resolve in every text part.
 - **Picker** reads the tab's agent: its session log (pi or Claude Code) since
   the agent started, then git changes; with no log, the paths on its screen.
+  A Claude Code log is the one Claude records for the terminal's process (or
+  a process under it, for a launcher), checked against when that process
+  started; else, as for pi, the newest log in the agent's folder.
   ⏎ opens the file in the tab's nvim, Esc closes. With nothing to list, an
   8-second warning toast says why.
 - **Comments to the agent** (nvim, `<leader>a…`): `ac` comments the line or

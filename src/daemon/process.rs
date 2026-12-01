@@ -339,7 +339,8 @@ fn read_processes() -> Result<HashMap<u32, Proc>> {
 }
 
 /// Windows: one PowerShell `Get-CimInstance Win32_Process` call (slow-ish,
-/// ~1s, but only run by this manual command); working set stands in for RSS.
+/// ~1s: `herdr-nvim daemons`, and the app's `cmd-o` in a Claude terminal);
+/// working set stands in for RSS.
 #[cfg(windows)]
 fn read_processes() -> Result<HashMap<u32, Proc>> {
     let script = "$now = Get-Date; Get-CimInstance Win32_Process | ForEach-Object { \
@@ -371,6 +372,23 @@ fn read_processes() -> Result<HashMap<u32, Proc>> {
             ))
         })
         .collect())
+}
+
+/// How long one process has run, in seconds, without reading the whole
+/// table: one `ps -p` on Unix; None on Windows, where that costs a CIM call.
+#[cfg(not(windows))]
+pub(crate) fn age(pid: u32) -> Option<u64> {
+    let output = Command::new("ps")
+        .args(["-o", "etime=", "-p", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    parse_etime(String::from_utf8_lossy(&output.stdout).trim())
+}
+
+#[cfg(windows)]
+pub(crate) fn age(_pid: u32) -> Option<u64> {
+    None
 }
 
 /// `ps` elapsed time `[[dd-]hh:]mm:ss` in seconds.
