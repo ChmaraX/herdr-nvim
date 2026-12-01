@@ -71,13 +71,11 @@ T.test("dispatch (app): a failed send names the app command", function()
 end)
 
 T.test("dispatch (hc): submit is hc send", function()
-  local id = vim.env.HC_TERMINAL_ID
-  vim.env.HC_TERMINAL_ID = "t1"
-  local calls, exec = recorder()
-  local ok = dispatch.send("t2", "hi", { submit = true }, exec)
-  vim.env.HC_TERMINAL_ID = id
-  T.ok(ok)
-  T.eq(calls, { { "hc", "send", "t2", "hi" } })
+  T.with_env({ HC_TERMINAL_ID = "t1" }, function()
+    local calls, exec = recorder()
+    T.ok(dispatch.send("t2", "hi", { submit = true }, exec))
+    T.eq(calls, { { "hc", "send", "t2", "hi" } })
+  end)
 end)
 
 T.test("dispatch (hc): a paste is bracketed only when the agent asked for it", function()
@@ -91,10 +89,9 @@ T.test("dispatch (hc): a paste is bracketed only when the agent asked for it", f
 end)
 
 T.test("dispatch: a TUI pane inside a core terminal still sends through herdr", function()
-  local id, pane = vim.env.HC_TERMINAL_ID, vim.env.HERDR_PANE_ID
-  vim.env.HC_TERMINAL_ID, vim.env.HERDR_PANE_ID = "t1", "wA:p1"
-  local calls, exec = recorder()
-  dispatch.send("wA:p2", "hi", { submit = true }, exec)
-  vim.env.HC_TERMINAL_ID, vim.env.HERDR_PANE_ID = id, pane
-  T.eq(calls[1][1], "herdr")
+  T.with_env({ HC_TERMINAL_ID = "t1", HERDR_PANE_ID = "wA:p1" }, function()
+    local calls, exec = recorder()
+    dispatch.send("wA:p2", "hi", { submit = true }, exec)
+    T.eq(calls[1][1], "herdr")
+  end)
 end)

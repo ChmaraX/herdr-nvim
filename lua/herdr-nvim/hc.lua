@@ -13,10 +13,18 @@ local exec_mod = require("herdr-nvim.exec")
 
 local M = {}
 
--- The hc binary: HERDR_NVIM_HC, else hc on PATH.
+-- The hc binary, as the binary's `rpc::hc_bin`: HERDR_NVIM_HC, else the one
+-- beside the app's `herdr-app` (HERDR_APP_BIN; the macOS bundle has it there),
+-- else hc on PATH (where a remote machine's install puts it).
 function M.bin()
   local hc = vim.env.HERDR_NVIM_HC
-  return (hc and hc ~= "") and hc or "hc"
+  if hc and hc ~= "" then return hc end
+  local app = vim.env.HERDR_APP_BIN
+  if app and app ~= "" then
+    local beside = vim.fs.joinpath(vim.fs.dirname(app), vim.fn.has("win32") == 1 and "hc.exe" or "hc")
+    if vim.fn.executable(beside) == 1 then return beside end
+  end
+  return "hc"
 end
 
 local function failure(name, r)
@@ -53,7 +61,9 @@ function M.call(calls, exec)
   return out
 end
 
-local function str(v) return type(v) == "string" and v or nil end
+local function str(v) return type(v) == "string" and v ~= "" and v or nil end
+-- A JSON object, or {} for anything else (null decodes to vim.NIL).
+local function obj(v) return type(v) == "table" and v or {} end
 
 -- This space's agents, in agents.lua's shape. `same_tab` marks the ones in
 -- this terminal's own tab, for the auto-pick.
@@ -61,28 +71,32 @@ function M.agents(exec)
   local me = vim.env.HC_TERMINAL_ID
   local res, err = M.call({ { "terminal.get", { terminal = me } }, { "terminal.list", vim.empty_dict() } }, exec)
   if not res then return nil, err end
-  local labels = type(res[1]) == "table" and res[1].labels or {}
+  local labels = obj(obj(res[1]).labels)
   local space, tab = str(labels["herdr.space"]), str(labels["herdr.tab"])
   if not space then
     return nil, "this terminal (" .. me .. ") is in no Herdr space: open nvim in a terminal of the space"
   end
   local out = {}
-  for _, t in ipairs((res[2] or {}).terminals or {}) do
-    local l = type(t.labels) == "table" and t.labels or {}
+  local terminals = obj(obj(res[2]).terminals)
+  for _, t in ipairs(terminals) do
+    t = obj(t)
+    local l = obj(t.labels)
     local status = type(t.status) == "table" and t.status or nil
-    if t.state == "live" and status and t.address ~= me and l["herdr.space"] == space then
-      local fg = type(t.foreground) == "table" and t.foreground or {}
+    local t_tab = str(l["herdr.tab"])
+    -- As the binary's `agents_in`: live, reporting a status, shown by the app
+    -- (a space and a tab label); here also: this space only, never itself.
+    if t.state == "live" and status and str(t.address) and t.address ~= me
+      and l["herdr.space"] == space and t_tab then
       local kind = str(status.app) or "agent"
-      local title = str(t.title)
       table.insert(out, {
         pane_id = t.address,
         workspace_id = space,
-        tab_id = str(l["herdr.tab"]) and (space .. ":" .. l["herdr.tab"]) or nil,
-        same_tab = tab ~= nil and l["herdr.tab"] == tab,
+        tab_id = space .. ":" .. t_tab,
+        same_tab = t_tab == tab,
         kind = kind,
         status = str(status.state) or "unknown",
-        cwd = str(fg.cwd) or str(t.cwd) or "",
-        title = (title and title ~= "") and title or kind,
+        cwd = str(obj(t.foreground).cwd) or str(t.cwd) or "",
+        title = str(t.title) or kind,
       })
     end
   end
@@ -150,7 +164,8 @@ end
 function M.paste(terminal, text)
   local res, err = M.call({ { "terminal.get", { terminal = terminal } } })
   if not res then return false, err end
-  local cols, rows = res[1].cols or 80, res[1].rows or 24
+  local facts = obj(res[1])
+  local cols, rows = tonumber(facts.cols) or 80, tonumber(facts.rows) or 24
 
   local buf, hello, frames, exited = "", nil, {}, false
   local ok, proc = pcall(vim.system, { M.bin(), "connect" }, {
@@ -175,12 +190,19 @@ function M.paste(terminal, text)
     if not exited then pcall(function() proc:kill(15) end) end
     return okay, msg
   end
+  -- A write to a `hc connect` that already exited is an error message, not a Lua error.
+  local function write(data)
+    return pcall(function() proc:write(data) end)
+  end
+  local gone = "hc connect: herdr-core closed the connection"
   local function wait_for(ms, cond)
     vim.wait(ms, function() return exited or cond() end, 10)
     return cond()
   end
 
-  proc:write(vim.json.encode({ jsonrpc = "2.0", id = 0, method = "hello", params = { framed = true } }) .. "\n")
+  if not write(vim.json.encode({ jsonrpc = "2.0", id = 0, method = "hello", params = { framed = true } }) .. "\n") then
+    return finish(false, gone)
+  end
   if not wait_for(5000, function() return hello ~= nil end) then
     return finish(false, "hc connect: no reply from herdr-core")
   end
@@ -190,8 +212,8 @@ function M.paste(terminal, text)
   end
 
   local attach = vim.json.encode({ jsonrpc = "2.0", id = 1, method = "terminal.attach", params = {
-    terminal = terminal, cols = cols, rows = rows, history = 0, caller = vim.env.HC_TERMINAL_ID } })
-  proc:write(M.frame(0, DATA, attach))
+    terminal = terminal, cols = cols, rows = rows, history = 0 } })
+  if not write(M.frame(0, DATA, attach)) then return finish(false, gone) end
   local channel, attach_err
   wait_for(5000, function()
     for _, f in ipairs(frames) do
@@ -208,7 +230,7 @@ function M.paste(terminal, text)
   end)
   if attach_err then return finish(false, "hc terminal.attach failed: " .. attach_err) end
   if not channel then return finish(false, "hc terminal.attach: no reply from herdr-core") end
-  proc:write(M.frame(channel, CREDIT, u32(1048576)))
+  if not write(M.frame(channel, CREDIT, u32(1048576))) then return finish(false, gone) end
 
   -- The replay comes right after the attach; a short quiet gap ends it.
   local function replay()
@@ -225,7 +247,9 @@ function M.paste(terminal, text)
     seen = #frames
   end
 
-  proc:write(M.frame(channel, DATA, M.paste_bytes(text, replay())) .. M.frame(channel, CLOSE, ""))
+  if not write(M.frame(channel, DATA, M.paste_bytes(text, replay())) .. M.frame(channel, CLOSE, "")) then
+    return finish(false, gone)
+  end
   -- Let the core take the input before the connection goes.
   vim.wait(200, function() return exited end, 10)
   return finish(true)

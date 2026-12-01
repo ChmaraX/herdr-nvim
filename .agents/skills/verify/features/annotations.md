@@ -20,7 +20,7 @@ Hosts (`exec.host()`): the app's own nvim (`HERDR_NVIM_HOST=app`) sends through 
 
 ## Driving it in the box
 
-- App, own nvim (the `hc` host): `# side: app` scene; `app space ~/demo`, `app do pane.split '{"direction":"right","argv":["pi"]}'`, then `app hc send t1 "nvim -u <init prepending /opt/herdr-nvim to rtp, calling setup()> src/greet.js"`; `app type '2G\ac'`, text, `app key Return`, `app type '\aS'`; `app screen t2` shows the prompt in pi. `\as` / `\ai` leave it in pi's input (`[paste #1 …]`), unsent.
+- App, own nvim (the `hc` host): `tests/e2e/scenes/comments-own-nvim-app.sh`, or by hand: `app space ~/demo`, `app do pane.split '{"direction":"right","argv":["pi"]}'`, then `app hc send t1 "nvim -u <init prepending /opt/herdr-nvim to rtp, calling setup()> src/greet.js"`; `app type '2G\ac'`, text, `app key Return`, `app type '\aS'`; `app screen t2` shows the prompt in pi. `\as` / `\ai` leave it in pi's input (`[paste #1 …]`), unsent.
 
 - Full loop (edit, picker, comment, `\aS`, pi's reply): `smoke/journey.tape` with `smoke/journey.scenario.json`. See [journeys](journeys.md).
 - Setup: start `pi` in `~/demo`, `Wait+Screen /mock-1/`, then `Ctrl+B` `e` and `:e src/greet.js`. pi needs no prompt for send or ref.

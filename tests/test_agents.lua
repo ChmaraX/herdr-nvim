@@ -122,13 +122,7 @@ end)
 
 -- A herdr-core terminal outside the TUI (the person's own nvim in an app
 -- space, here or on a remote machine): agents come from `hc connect`.
-local function as_hc_terminal(fn)
-  local id = vim.env.HC_TERMINAL_ID
-  vim.env.HC_TERMINAL_ID = "t1"
-  local ok, err = pcall(fn)
-  vim.env.HC_TERMINAL_ID = id
-  if not ok then error(err, 0) end
-end
+local function as_hc_terminal(fn) T.with_env({ HC_TERMINAL_ID = "t1" }, fn) end
 
 local function hc_replies(me, terminals)
   local lines = {
@@ -156,12 +150,16 @@ T.test("agents (hc): only this space's live agents, the tab marked, facts from s
       term("t4", "spA", "tb1", { status = vim.NIL }),                            -- a shell, no status
       term("t5", "spB", "tb9", { status = { app = "codex", state = "idle" } }), -- another space
       term("t6", "spA", "tb1", { state = "finished", status = { app = "pi", state = "idle" } }),
+      term("t7", "spA", nil, { status = { app = "pi", state = "idle" } }),          -- no tab: not shown by the app
+      term("t8", "spA", "tb2", { status = { app = "pi", state = "idle" }, foreground = { cwd = "" }, cwd = "/t8", title = "other" }),
     })
     local list, err = agents.list(function(argv, opts) seen = { argv, opts.stdin }; return { code = 0, stdout = out, stderr = "" } end)
     T.eq(err, nil)
     T.eq(seen[1], { "hc", "connect" })
     T.ok(seen[2]:match('"terminal.get"') and seen[2]:match('"t1"'), "asks for its own terminal's space")
-    T.eq(vim.tbl_map(function(a) return a.pane_id end, list), { "t3", "t2" })
+    T.eq(vim.tbl_map(function(a) return a.pane_id end, list), { "t3", "t8", "t2" })
+    T.eq(list[2].cwd, "/t8", "an empty foreground cwd is no cwd")
+    table.remove(list, 2)
     T.eq(list[2].kind, "pi")
     T.eq(list[2].status, "working")
     T.eq(list[2].cwd, "/repo")
@@ -185,11 +183,13 @@ T.test("agents (hc): a failure names what failed, and never falls back to the TU
   end)
 end)
 
-T.test("agents (hc): a terminal of no space says so", function()
+T.test("agents (hc): a terminal of no space says so, also when the core answers null", function()
   as_hc_terminal(function()
-    local out = hc_replies(term("t1", nil, nil), {})
-    local list, err = agents.list(function() return { code = 0, stdout = out, stderr = "" } end)
-    T.eq(list, nil)
-    T.ok(err:match("no Herdr space"), err)
+    for _, me in ipairs({ term("t1", nil, nil), vim.NIL, { labels = vim.NIL } }) do
+      local out = hc_replies(me, vim.NIL)
+      local list, err = agents.list(function() return { code = 0, stdout = out, stderr = "" } end)
+      T.eq(list, nil)
+      T.ok(err:match("no Herdr space"), err)
+    end
   end)
 end)

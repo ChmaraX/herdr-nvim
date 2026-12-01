@@ -72,7 +72,7 @@ After you edit the worktree on the host, run `box reset <item>`, or just `box re
 A scene is the one check and the one proof of a change the user can see: the same `scene.sh` runs on `main` (it must fail, with a `FAIL` line naming the bug) and on the fix (it must pass), and its two clips are the before/after. The issue factory runs every item this way. One example a side:
 
 - tui: [`scenes/sidebar-zoomed-tab.sh`](scenes/sidebar-zoomed-tab.sh) (#88: the sidebar on a zoomed tab), and [`scenes/comment-empty-line.sh`](scenes/comment-empty-line.sh) (#58).
-- app: [`scenes/preview-font-size.sh`](scenes/preview-font-size.sh) (#74: the Markdown preview's text size).
+- app: [`scenes/preview-font-size.sh`](scenes/preview-font-size.sh) (#74: the Markdown preview's text size), and [`scenes/comments-own-nvim-app.sh`](scenes/comments-own-nvim-app.sh) (#91: comments from your own nvim, submit, paste and ref).
 
 ```sh
 $B scene issue-42 my-scene.sh --run before [--replace] [--allow-dirty]

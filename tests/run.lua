@@ -17,6 +17,15 @@ function T.eq(actual, expected, msg)
   end
 end
 function T.ok(cond, msg) if not cond then error(msg or "expected truthy", 2) end end
+-- Runs fn with these env vars set (false: unset), then puts them back, also
+-- when an assertion in fn fails.
+function T.with_env(vars, fn)
+  local saved = {}
+  for k, v in pairs(vars) do saved[k] = vim.env[k] or false; vim.env[k] = v or nil end
+  local ok, err = pcall(fn)
+  for k, v in pairs(saved) do vim.env[k] = v or nil end
+  if not ok then error(err, 0) end
+end
 
 local files = vim.fn.glob(root .. "/tests/test_*.lua", false, true)
 for _, f in ipairs(files) do dofile(f) end
