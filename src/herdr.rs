@@ -213,7 +213,14 @@ pub trait Herdr {
 /// whole tab in one command, `app::sidebar`), so it never implements this.
 pub trait Layout: Herdr {
     fn pane_rects(&mut self, tab: &str) -> Result<Vec<PaneRect>>;
+    /// Unzoom `tab` if one of its panes is zoomed; a no-op otherwise. herdr
+    /// refuses every pane move into or out of a zoomed tab, so pane surgery
+    /// must run on an unzoomed one.
+    fn unzoom_tab(&mut self, tab: &str) -> Result<()>;
     fn create_tab(&mut self, workspace: &str) -> Result<(String, String)>;
+    /// Moves `pane` into `tab`. Fails if herdr refuses the move (it answers
+    /// `changed: false` with a `reason`, and exits 0), except when the pane is
+    /// already in `tab`: that counts as done, so replaying a move is safe.
     fn move_pane(
         &mut self,
         pane: &str,
@@ -293,6 +300,15 @@ impl CliHerdr {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
+    /// Any live pane of `tab`: `pane layout` and `pane zoom` act on a pane's
+    /// tab, not on a tab id.
+    fn pane_in_tab(tab: &str) -> Result<String> {
+        Self::panes()?
+            .into_iter()
+            .find_map(|(pane, pane_tab)| (pane_tab == tab).then_some(pane))
+            .with_context(|| format!("tab {tab} has no live panes"))
+    }
+
     fn panes() -> Result<Vec<(String, String)>> {
         let value = Self::run(&args(&["pane", "list"]))?;
         let panes = value
@@ -367,12 +383,17 @@ impl Herdr for CliHerdr {
 
 impl Layout for CliHerdr {
     fn pane_rects(&mut self, tab: &str) -> Result<Vec<PaneRect>> {
-        let pane = Self::panes()?
-            .into_iter()
-            .find_map(|(pane, pane_tab)| (pane_tab == tab).then_some(pane))
-            .with_context(|| format!("tab {tab} has no live panes"))?;
+        let pane = Self::pane_in_tab(tab)?;
         let value = Self::run(&args(&["pane", "layout", "--pane", &pane]))?;
         parse_pane_rects_value(&value)
+    }
+
+    fn unzoom_tab(&mut self, tab: &str) -> Result<()> {
+        // `--off` on any pane of the tab clears the tab's zoom, whichever pane
+        // holds it, and changes nothing on an unzoomed tab.
+        let pane = Self::pane_in_tab(tab)?;
+        Self::run(&args(&["pane", "zoom", "--pane", &pane, "--off"]))?;
+        Ok(())
     }
 
     fn create_tab(&mut self, workspace: &str) -> Result<(String, String)> {
@@ -414,8 +435,8 @@ impl Layout for CliHerdr {
             command.extend(args(&["--ratio", &ratio.to_string()]));
         }
         command.push(if focus { "--focus" } else { "--no-focus" }.to_owned());
-        Self::run(&command)?;
-        Ok(())
+        check_move_result(&Self::run(&command)?)
+            .with_context(|| format!("herdr {} was refused", command.join(" ")))
     }
 
     fn split_pane(&mut self, pane: &str, dir: Dir, ratio: f64, focus: bool) -> Result<String> {
@@ -549,6 +570,22 @@ fn parse_pane_rects_value(value: &Value) -> Result<Vec<PaneRect>> {
         .collect()
 }
 
+/// A `pane move` reply that exits 0 can still be a refusal: `changed: false`
+/// with a `reason` such as `zoomed_tab`. `same_tab` means the pane already is
+/// in the target tab, which is what the caller wanted.
+fn check_move_result(value: &Value) -> Result<()> {
+    let Some(result) = value.pointer("/result/move_result") else {
+        return Ok(());
+    };
+    if result.get("changed").and_then(Value::as_bool) != Some(false) {
+        return Ok(());
+    }
+    match result.get("reason").and_then(Value::as_str) {
+        Some("same_tab") => Ok(()),
+        reason => bail!("pane not moved: {}", reason.unwrap_or("no reason given")),
+    }
+}
+
 fn args(values: &[&str]) -> Vec<String> {
     values.iter().map(|value| (*value).to_owned()).collect()
 }
@@ -635,6 +672,11 @@ impl Layout for MockHerdr {
     fn pane_rects(&mut self, tab: &str) -> Result<Vec<PaneRect>> {
         self.ops.push(format!("rects {tab}"));
         Self::next(&mut self.pane_rects_results, "pane_rects")
+    }
+
+    fn unzoom_tab(&mut self, tab: &str) -> Result<()> {
+        self.ops.push(format!("unzoom {tab}"));
+        Ok(())
     }
 
     fn create_tab(&mut self, workspace: &str) -> Result<(String, String)> {
@@ -830,6 +872,18 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// herdr answers a refused `pane move` with exit 0 (#88); only `same_tab`
+    /// (the pane is already there) may pass as done.
+    #[test]
+    fn move_result_refusals_are_errors_except_same_tab() {
+        let reply = |changed: bool, reason: Option<&str>| serde_json::json!({"result": {"move_result": {"changed": changed, "reason": reason}}});
+        let refused = check_move_result(&reply(false, Some("zoomed_tab"))).unwrap_err();
+        assert!(refused.to_string().contains("zoomed_tab"), "{refused}");
+        assert!(check_move_result(&reply(false, None)).is_err());
+        assert!(check_move_result(&reply(false, Some("same_tab"))).is_ok());
+        assert!(check_move_result(&reply(true, None)).is_ok());
     }
 
     #[test]
