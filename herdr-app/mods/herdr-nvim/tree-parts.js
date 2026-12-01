@@ -1,9 +1,10 @@
-// Two jobs the tree (tree-view.js) hands off: which root each tab shows
-// (TabRoots), and making sure it holds the keyboard after the app hands it
-// over (KeyboardHandover).
+// What the tree (tree-view.js) hands off: the root the person picked per tab
+// (TabRoots), making sure it holds the keyboard after the app hands it over
+// (KeyboardHandover), and where nvim's file outside the root takes it
+// (revealAgain, followRoot).
 
 import { focused } from "herdr";
-import { dirname, inside } from "./path.js";
+import { dirname, inside, same } from "./path.js";
 
 // After the app hands the tree the keyboard (`"focus"`), how long the tree
 // makes sure it holds it: checks every ARRIVAL_STEP_MS, at most ARRIVAL_STEPS.
@@ -16,21 +17,45 @@ function focusKey() {
   return f ? `${f.space}|${f.tab}|${f.pane}|${f.terminal}` : "";
 }
 
-// The root the person chose per tab (`.` / ⌫ / a crumb), kept while the
-// tab's folder stays the one it was chosen in.
+// The root the person picked per tab (`.` / ⌫ / ~ / a crumb). Only picks are
+// kept: a root the tree moved to by itself (nvim's file elsewhere) is not.
+// A pick stays while the tab keeps its folder and nvim its file: it keeps
+// the tree from moving away to that file.
 export class TabRoots {
   constructor() {
-    this.roots = new Map(); // tab -> {tabRoot, root}
+    this.roots = new Map(); // tab -> {tabRoot, root, file}
   }
 
-  remember(tab, tabRoot, root) {
-    this.roots.set(tab, { tabRoot, root });
+  // `file`: nvim's file at the pick; undefined while the tree doesn't know it
+  // yet (right after a tab switch): the first one it learns (`seeFile`).
+  remember(tab, tabRoot, root, file) {
+    this.roots.set(tab, { tabRoot, root, file });
+  }
+
+  // Whether `tab` has a pick.
+  picked(tab) {
+    return this.roots.has(tab);
+  }
+
+  forget(tab) {
+    this.roots.delete(tab);
+  }
+
+  // nvim's file in `tab` is `file` and its folder `tabRoot`: a pick for
+  // another file or folder goes. No file (`:help`, a terminal) changes
+  // nothing: back on the same file, the pick still holds.
+  seeFile(tab, file, tabRoot) {
+    const saved = this.roots.get(tab);
+    if (!saved) return;
+    if (!same(saved.tabRoot, tabRoot)) this.roots.delete(tab);
+    else if (saved.file === undefined) saved.file = file ?? null;
+    else if (file && saved.file !== file) this.roots.delete(tab);
   }
 
   // The root to show for `tab` whose folder is `tabRoot`.
   rootFor(tab, tabRoot) {
     const saved = this.roots.get(tab);
-    return saved && saved.tabRoot === tabRoot ? saved.root : tabRoot;
+    return saved && same(saved.tabRoot, tabRoot) ? saved.root : tabRoot;
   }
 }
 

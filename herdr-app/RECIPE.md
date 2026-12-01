@@ -102,7 +102,7 @@ and keeps the Neovim it downloaded (it says where).
   (what file operations ask about) don't change. A root the person picks
   (`.`, ⌫, a crumb) stays for that tab, across tab switches, while nvim keeps
   the same file and the tab keeps its folder; the next file nvim opens
-  outside it moves the tree again.
+  outside it, or `cmd-shift-e`, moves the tree again.
 - **The tree key** (`<leader>e` by default) works like LazyVim's explorer:
   in nvim it shows the tree on nvim's file, or hides it with nvim kept open;
   in the tree it hides the tree and goes back to nvim. A key that opens
