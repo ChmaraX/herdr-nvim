@@ -406,17 +406,17 @@ fn run_overlay(
     let session_total = cands.iter().filter(|c| c.session).count();
 
     let _guard = TerminalGuard::enter()?;
-    let mut query = String::new();
-    let mut caret = 0usize;
+    let mut query = QueryLine::default();
     let mut cursor = 0usize;
 
     loop {
-        let matches = match (fff, query.is_empty()) {
+        let text = query.text.as_str();
+        let matches = match (fff, text.is_empty()) {
             (_, true) => default_view(cands),
-            (Some(index), false) => compute_matches_fff(cands, &displays, &query, index),
-            (None, false) => session_tier_matches(cands, &displays, &query),
+            (Some(index), false) => compute_matches_fff(cands, &displays, text, index),
+            (None, false) => session_tier_matches(cands, &displays, text),
         };
-        let shown = visible_count(matches.len(), &query, max_files);
+        let shown = visible_count(matches.len(), text, max_files);
         let visible = &matches[..shown];
         if cursor >= visible.len() {
             cursor = visible.len().saturating_sub(1);
@@ -429,7 +429,6 @@ fn run_overlay(
             visible,
             cursor,
             &query,
-            caret,
             session_total,
             now,
             cols,
@@ -443,9 +442,6 @@ fn run_overlay(
             continue;
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let alt = key.modifiers.contains(KeyModifiers::ALT);
-        let sup = key.modifiers.contains(KeyModifiers::SUPER);
-        let len = query.chars().count();
         let last = visible.len().saturating_sub(1);
         match key.code {
             KeyCode::Esc => return Ok(None),
@@ -456,73 +452,80 @@ fn run_overlay(
             KeyCode::PageDown => cursor = (cursor + viewport).min(last),
             KeyCode::Home => cursor = 0,
             KeyCode::End => cursor = last,
-            KeyCode::Left if sup => caret = 0,
-            KeyCode::Right if sup => caret = len,
-            KeyCode::Left if alt || ctrl => caret = word_left(&query, caret),
-            KeyCode::Right if alt || ctrl => caret = word_right(&query, caret),
-            KeyCode::Char('b') if alt => caret = word_left(&query, caret),
-            KeyCode::Char('f') if alt => caret = word_right(&query, caret),
-            KeyCode::Left => caret = caret.saturating_sub(1),
-            KeyCode::Right => caret = (caret + 1).min(len),
-            KeyCode::Backspace if sup => {
-                remove_chars(&mut query, 0, caret);
-                caret = 0;
-                cursor = 0;
-            }
-            KeyCode::Backspace if alt || ctrl => {
-                let to = word_left(&query, caret);
-                remove_chars(&mut query, to, caret);
-                caret = to;
-                cursor = 0;
-            }
-            KeyCode::Char('w') | KeyCode::Char('h') if ctrl => {
-                let to = word_left(&query, caret);
-                remove_chars(&mut query, to, caret);
-                caret = to;
-                cursor = 0;
-            }
-            KeyCode::Backspace => {
-                if caret > 0 {
-                    remove_chars(&mut query, caret - 1, caret);
-                    caret -= 1;
-                }
-                cursor = 0;
-            }
-            KeyCode::Delete if alt || ctrl => {
-                let to = word_right(&query, caret);
-                remove_chars(&mut query, caret, to);
-                cursor = 0;
-            }
-            KeyCode::Delete => {
-                remove_chars(&mut query, caret, (caret + 1).min(len));
-                cursor = 0;
-            }
-            KeyCode::Char('k') if ctrl => {
-                remove_chars(&mut query, caret, len);
-                cursor = 0;
-            }
-            // Ctrl chords: navigation + editing that never reach the query, so
-            // every *printable* key below is free to be typed (no more `q`/`j`/
-            // `k` swallowed by nav).
+            // List chords are Ctrl chords, so every *printable* key is free to
+            // be typed (no `q`/`j`/`k` swallowed by nav).
             KeyCode::Char('c') if ctrl => return Ok(None),
             KeyCode::Char('p') if ctrl => cursor = cursor.saturating_sub(1),
             KeyCode::Char('n') if ctrl => cursor = (cursor + 1).min(last),
             KeyCode::Char('a') if ctrl => cursor = 0,
             KeyCode::Char('e') if ctrl => cursor = last,
-            KeyCode::Char('u') if ctrl => {
-                remove_chars(&mut query, 0, caret);
-                caret = 0;
-                cursor = 0;
+            // Everything else edits the query; a new query starts at the top.
+            _ => {
+                if query.edit(key.code, key.modifiers) {
+                    cursor = 0;
+                }
             }
-            KeyCode::Char(_) if ctrl || sup => {}
-            KeyCode::Char(c) => {
-                let at = byte_at(&query, caret);
-                query.insert(at, c);
-                caret += 1;
-                cursor = 0;
-            }
-            _ => {}
         }
+    }
+}
+
+/// The picker's query and its text caret (a character index, `<= len`).
+/// `cursor` in `run_overlay` is the highlighted list row, not this.
+#[derive(Default)]
+struct QueryLine {
+    text: String,
+    caret: usize,
+}
+
+impl QueryLine {
+    /// Apply one key to the query. Returns whether the text changed.
+    fn edit(&mut self, code: KeyCode, mods: KeyModifiers) -> bool {
+        let ctrl = mods.contains(KeyModifiers::CONTROL);
+        let alt = mods.contains(KeyModifiers::ALT);
+        let len = self.text.chars().count();
+        let caret = self.caret;
+        // The characters `from..to` to delete; the caret ends at `from`.
+        let (from, to) = match code {
+            KeyCode::Left if alt || ctrl => return self.go(word_left(&self.text, caret)),
+            KeyCode::Right if alt || ctrl => return self.go(word_right(&self.text, caret)),
+            KeyCode::Char('b') if alt => return self.go(word_left(&self.text, caret)),
+            KeyCode::Char('f') if alt => return self.go(word_right(&self.text, caret)),
+            KeyCode::Left => return self.go(caret.saturating_sub(1)),
+            KeyCode::Right => return self.go((caret + 1).min(len)),
+            KeyCode::Backspace if alt || ctrl => (word_left(&self.text, caret), caret),
+            KeyCode::Char('w') if ctrl => (word_left(&self.text, caret), caret),
+            // Ctrl+H is what terminals that send 0x08 for Backspace deliver.
+            KeyCode::Backspace => (caret.saturating_sub(1), caret),
+            KeyCode::Char('h') if ctrl => (caret.saturating_sub(1), caret),
+            KeyCode::Delete if alt || ctrl => (caret, word_right(&self.text, caret)),
+            KeyCode::Delete => (caret, (caret + 1).min(len)),
+            KeyCode::Char('u') if ctrl => (0, caret),
+            KeyCode::Char('k') if ctrl => (caret, len),
+            KeyCode::Char(c) if !ctrl => {
+                self.text.insert(byte_at(&self.text, caret), c);
+                self.caret += 1;
+                return true;
+            }
+            _ => return false,
+        };
+        remove_chars(&mut self.text, from, to);
+        self.caret = from;
+        from < to
+    }
+
+    /// Move the caret; the text is unchanged.
+    fn go(&mut self, caret: usize) -> bool {
+        self.caret = caret;
+        false
+    }
+
+    /// The text before the caret, the character under it (a space at the
+    /// end), and the text after it.
+    fn split(&self) -> (&str, char, &str) {
+        let (before, rest) = self.text.split_at(byte_at(&self.text, self.caret));
+        let mut chars = rest.chars();
+        let at = chars.next().unwrap_or(' ');
+        (before, at, chars.as_str())
     }
 }
 
@@ -623,8 +626,7 @@ fn render(
     displays: &[String],
     visible: &[FilterMatch],
     cursor: usize,
-    query: &str,
-    caret: usize,
+    query: &QueryLine,
     session_total: usize,
     now: u64,
     cols: u16,
@@ -639,27 +641,30 @@ fn render(
 
     // Query line (row 1: one blank top-pad row above it), with a dim count
     // right-aligned.
-    let count = if query.is_empty() {
+    let count = if query.text.is_empty() {
         format!("{session_total} files")
     } else {
         format!("{} matches", visible.len())
     };
-    let prompt = format!("› {query}");
+    let (before, at, after) = query.split();
     queue!(
         out,
         MoveTo(PAD_X, top_pad()),
         SetForegroundColor(AMBER),
         Print("› "),
         ResetColor,
-        Print(&query[..byte_at(query, caret)]),
+        Print(before),
         SetAttribute(Attribute::Reverse),
-        Print(query[byte_at(query, caret)..].chars().next().unwrap_or(' ')),
+        Print(at),
         SetAttribute(Attribute::Reset),
-        Print(&query[byte_at(query, (caret + 1).min(query.chars().count()))..])
+        Print(after)
     )
     .context("query line")?;
+    // "› ", then the query's characters, one cell each, plus the caret's
+    // reversed space past the end.
+    let prompt_cells = 2 + before.chars().count() + 1 + after.chars().count();
     let count_col = cols.saturating_sub(count.chars().count() + PAD_X as usize);
-    if count_col > prompt.chars().count() + PAD_X as usize {
+    if count_col > prompt_cells + PAD_X as usize {
         queue!(
             out,
             MoveTo(count_col as u16, top_pad()),
