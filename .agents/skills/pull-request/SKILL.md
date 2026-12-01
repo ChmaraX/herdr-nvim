@@ -68,7 +68,7 @@ lists them; a scene without one exits 2):
 - Shared code (`src/`, `lua/`): the side the issue was reported on.
 
 ```sh
-tests/e2e/box build                                     # once, and after Cargo.lock or the box changes on main
+tests/e2e/box build                                     # once, and after the box changes on main (a PR's Cargo.lock: box up handles it)
 git worktree add --detach ../main-wt origin/main
 tests/e2e/box up pr-main ../main-wt
 tests/e2e/box scene pr-main ~/scenes/my-fix.sh --run before    # scene: <before dir> (exit 1)
