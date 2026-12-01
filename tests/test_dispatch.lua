@@ -89,3 +89,12 @@ T.test("dispatch (hc): a paste is bracketed only when the agent asked for it", f
   T.eq(frames, { { channel = 7, kind = 0, payload = "hello" }, { channel = 300, kind = 2, payload = "" } })
   T.eq(rest, "\0\0")
 end)
+
+T.test("dispatch: a TUI pane inside a core terminal still sends through herdr", function()
+  local id, pane = vim.env.HC_TERMINAL_ID, vim.env.HERDR_PANE_ID
+  vim.env.HC_TERMINAL_ID, vim.env.HERDR_PANE_ID = "t1", "wA:p1"
+  local calls, exec = recorder()
+  dispatch.send("wA:p2", "hi", { submit = true }, exec)
+  vim.env.HC_TERMINAL_ID, vim.env.HERDR_PANE_ID = id, pane
+  T.eq(calls[1][1], "herdr")
+end)

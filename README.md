@@ -150,6 +150,11 @@ a send. The sent prompt includes each comment's file:line plus the repo and
 branch. Keymaps, the prefix and the Lua API are the same as in the TUI:
 [TUI.md › Annotations](TUI.md#annotations).
 
+Your own `nvim` in an app terminal works too, also in a space on another
+machine (`hc machine add`): with herdr-nvim's Lua loaded there (no binary
+needed), comments go through that machine's `hc` to the agents of the same
+space.
+
 ## Config
 
 `~/.config/herdr-nvim/config.toml` (optional; a bad value warns and falls

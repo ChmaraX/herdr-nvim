@@ -8,14 +8,16 @@ end
 
 -- Where comments go from this nvim:
 --   "app": the app's own nvim (HERDR_NVIM_HOST=app), through the herdr-nvim binary;
---   "tui": a herdr TUI pane (HERDR_PANE_ID), through the `herdr` CLI;
+--   "tui": a herdr TUI pane or the sidebar's daemon (HERDR_PANE_ID or
+--          HERDR_WORKSPACE_ID), through the `herdr` CLI; it wins over
+--          HC_TERMINAL_ID, which a TUI started inside a core terminal passes on;
 --   "hc":  any other nvim in a herdr-core terminal (HC_TERMINAL_ID), local or on
 --          a remote machine of the app, through `hc` alone (no binary needed);
 --   "tui" again when none of these says otherwise (the `herdr` CLI's error then
 --          says what is missing).
 function M.host()
   if M.is_app() then return "app" end
-  if vim.env.HERDR_PANE_ID then return "tui" end
+  if vim.env.HERDR_PANE_ID or vim.env.HERDR_WORKSPACE_ID then return "tui" end
   if vim.env.HC_TERMINAL_ID then return "hc" end
   return "tui"
 end

@@ -16,7 +16,11 @@ Review comments on code lines in nvim, sent to an agent as one prompt, plus bare
 
 Open a file in the sidebar, or in the user's own nvim with the plugin installed. Comment on lines, then send them to an agent running in a herdr pane of the same workspace.
 
+Hosts (`exec.host()`): the app's own nvim (`HERDR_NVIM_HOST=app`) sends through the binary's `app-agents` / `app-send`; a herdr TUI pane (`HERDR_PANE_ID`) through the `herdr` CLI; any other nvim in a herdr-core terminal (`HC_TERMINAL_ID`: the user's own nvim in an app space, local or on a remote machine) through `hc` alone (`hc.lua`): the agents of this terminal's `herdr.space`, `hc send` to submit, `terminal.attach` over `hc connect` to paste without Enter. A stale herdr TUI server on that machine is never asked.
+
 ## Driving it in the box
+
+- App, own nvim (the `hc` host): `# side: app` scene; `app space ~/demo`, `app do pane.split '{"direction":"right","argv":["pi"]}'`, then `app hc send t1 "nvim -u <init prepending /opt/herdr-nvim to rtp, calling setup()> src/greet.js"`; `app type '2G\ac'`, text, `app key Return`, `app type '\aS'`; `app screen t2` shows the prompt in pi. `\as` / `\ai` leave it in pi's input (`[paste #1 …]`), unsent.
 
 - Full loop (edit, picker, comment, `\aS`, pi's reply): `smoke/journey.tape` with `smoke/journey.scenario.json`. See [journeys](journeys.md).
 - Setup: start `pi` in `~/demo`, `Wait+Screen /mock-1/`, then `Ctrl+B` `e` and `:e src/greet.js`. pi needs no prompt for send or ref.
@@ -34,5 +38,5 @@ Open a file in the sidebar, or in the user's own nvim with the plugin installed.
 - In the box sidebar, `<leader>` is `\`. The statusline is not shown by default.
 - The callout of a comment on line 1 sits above the first line, so it is off-screen; only the rail shows.
 - The agent list is vanilla nvim's `inputlist`: type a number, `Enter`. An empty `Enter` cancels.
-- Sending needs the `herdr` CLI on PATH inside nvim and an agent in the same workspace.
+- Sending needs an agent in the same workspace, and the host's CLI on PATH inside nvim: `herdr` in the TUI, `hc` in a herdr-core terminal.
 - Comments belong to one nvim. They survive a sidebar toggle but are lost when that tab's nvim is stopped.
