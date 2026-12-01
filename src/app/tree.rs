@@ -29,16 +29,21 @@ pub fn fs_cmd() -> Result<()> {
     let request = args
         .first()
         .context("usage: herdr-nvim fs '<request JSON>' --ctx <tab>")?;
-    serde_json::from_str::<Value>(request).context("the request is not JSON")?;
+    let mut request: Value = serde_json::from_str(request).context("the request is not JSON")?;
     let ctx = sidebar::ctx(&cli::read_ctx(&args)?)?;
     let config = config::load();
     // A first request can start the tab's nvim: in the tab's folder, as the
     // pane does.
     let folder = sidebar::nvim_folder(&ctx);
+    // `cd` (the tab's terminal moved): nvim goes to the tab's folder for the
+    // ctx's terminal, decided here once, as for a start.
+    if request.get("op").and_then(Value::as_str) == Some("cd") {
+        request["path"] = json!(pathkey::canonical(&folder));
+    }
     let socket = daemon::ensure_daemon(&ctx.tab, &daemon::plugin_root()?, &config, &folder)?;
     let expr = format!(
         "luaeval(\"require('herdr-nvim.fs').run(_A)\", {})",
-        daemon::vim_string_literal(request)
+        daemon::vim_string_literal(&request.to_string())
     );
     let Some(out) = daemon::remote_expr_within(&socket, &expr, &config.sidebar, NVIM_WAIT) else {
         bail!("the tab's nvim did not answer (is it waiting at a prompt?)");

@@ -322,25 +322,14 @@ function ops.paste(req)
   return { ok = true, paths = pasted }
 end
 
--- The tab's folder for `path`: its git repo's top, else `path` itself, as
--- the app's sidebar works it out (sidebar.rs `nvim_folder`).
-local function tab_folder(path)
-  local ok, r = pcall(function()
-    return vim.system({ "git", "-C", path, "rev-parse", "--show-toplevel" }, { text = true }):wait()
-  end)
-  local top = ok and r.code == 0 and vim.trim(r.stdout or "") or ""
-  return top ~= "" and norm(top) or path
-end
-
--- {path}: nvim moves to the tab's folder for `path` (where the tab's terminal
--- is after a `cd`); DirChanged tells the app's tree. `moved`: false when
+-- {path}: nvim moves to the tab's folder `path` (the binary works it out
+-- from where the tab's terminal is: tree.rs `fs_cmd`). `moved`: false when
 -- nvim is there already.
 function ops.cd(req)
   local path = norm(req.path)
   if vim.fn.isdirectory(path) ~= 1 then error("not a folder: " .. path) end
-  local folder = tab_folder(path)
-  if norm(vim.fn.getcwd()) == folder then return { ok = true, cwd = folder, moved = false } end
-  vim.cmd.cd(vim.fn.fnameescape(folder))
+  if norm(vim.fn.getcwd()) == path then return { ok = true, cwd = path, moved = false } end
+  vim.cmd.cd(vim.fn.fnameescape(path))
   return { ok = true, cwd = norm(vim.fn.getcwd()), moved = true }
 end
 

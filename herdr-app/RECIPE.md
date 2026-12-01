@@ -93,7 +93,8 @@ and keeps the Neovim it downloaded (it says where).
   starts there and the tree is rooted there. A `cd` in the tab's terminal
   moves it: each time Files shows the tab's nvim (Files opened, or a switch
   to the tab with Files open), nvim moves to the tab's folder for the tab's
-  terminal last focused, and the tree follows nvim's folder.
+  terminal last focused, and the tree is rooted there. Only that move
+  re-roots the tree: a `:cd`, `:lcd` or `autochdir` of nvim's own doesn't.
 - **The tree** gets the keyboard from a click, from the pane keys moving
   right, or from `cmd-shift-e`, which also selects nvim's file. A file opened
   from it shows in the tab's nvim, which takes the keyboard. It refreshes
