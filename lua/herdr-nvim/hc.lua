@@ -1,0 +1,234 @@
+-- Comments from any nvim in a herdr-core terminal (HC_TERMINAL_ID): the
+-- person's own nvim in a Herdr app space, on this computer or on a remote
+-- machine (`hc machine add`), with nothing of herdr-nvim there but this Lua.
+-- `hc` in a terminal talks to that machine's core, the one running the
+-- space's agents, so it needs no herdr-nvim binary:
+--   * agents: this terminal's space (its `herdr.space` label), and the live
+--     terminals of that space whose program reports a status, as the binary's
+--     `app-agents` (src/app/host.rs `agents_in`) counts them;
+--   * submit: `hc send` (paste, then Enter once the person pauses typing);
+--   * paste without Enter: `terminal.attach` over `hc connect`, as the
+--     binary's `rpc::paste` does (the hc CLI has no paste-only command).
+local exec_mod = require("herdr-nvim.exec")
+
+local M = {}
+
+-- The hc binary: HERDR_NVIM_HC, else hc on PATH.
+function M.bin()
+  local hc = vim.env.HERDR_NVIM_HC
+  return (hc and hc ~= "") and hc or "hc"
+end
+
+local function failure(name, r)
+  return name .. " failed: " .. (r.stderr ~= "" and vim.trim(r.stderr) or ("exit " .. r.code))
+end
+
+-- The replies to `calls` ({method, params} each) on one line-mode `hc connect`,
+-- by position, or nil and an error.
+function M.call(calls, exec)
+  exec = exec or exec_mod.default_exec
+  local lines = { vim.json.encode({ jsonrpc = "2.0", id = 0, method = "hello", params = vim.empty_dict() }) }
+  for i, c in ipairs(calls) do
+    table.insert(lines, vim.json.encode({ jsonrpc = "2.0", id = i, method = c[1], params = c[2] or vim.empty_dict() }))
+  end
+  local r = exec({ M.bin(), "connect" }, { stdin = table.concat(lines, "\n") .. "\n" })
+  local by_id = {}
+  for line in (r.stdout or ""):gmatch("[^\n]+") do
+    local ok, msg = pcall(vim.json.decode, line)
+    if ok and type(msg) == "table" and msg.id ~= nil then by_id[msg.id] = msg end
+  end
+  local out = {}
+  for i, c in ipairs(calls) do
+    local msg = by_id[i]
+    if not msg then
+      return nil, r.code ~= 0 and failure("hc connect", r) or ("hc connect: no reply to " .. c[1])
+    end
+    if msg.error then
+      local e = msg.error
+      return nil, string.format("hc %s failed: %s", c[1],
+        type(e) == "table" and (e.message or vim.inspect(e)) or tostring(e))
+    end
+    out[i] = msg.result
+  end
+  return out
+end
+
+local function str(v) return type(v) == "string" and v or nil end
+
+-- This space's agents, in agents.lua's shape. `same_tab` marks the ones in
+-- this terminal's own tab, for the auto-pick.
+function M.agents(exec)
+  local me = vim.env.HC_TERMINAL_ID
+  local res, err = M.call({ { "terminal.get", { terminal = me } }, { "terminal.list", vim.empty_dict() } }, exec)
+  if not res then return nil, err end
+  local labels = type(res[1]) == "table" and res[1].labels or {}
+  local space, tab = str(labels["herdr.space"]), str(labels["herdr.tab"])
+  if not space then
+    return nil, "this terminal (" .. me .. ") is in no Herdr space: open nvim in a terminal of the space"
+  end
+  local out = {}
+  for _, t in ipairs((res[2] or {}).terminals or {}) do
+    local l = type(t.labels) == "table" and t.labels or {}
+    local status = type(t.status) == "table" and t.status or nil
+    if t.state == "live" and status and t.address ~= me and l["herdr.space"] == space then
+      local fg = type(t.foreground) == "table" and t.foreground or {}
+      local kind = str(status.app) or "agent"
+      local title = str(t.title)
+      table.insert(out, {
+        pane_id = t.address,
+        workspace_id = space,
+        tab_id = str(l["herdr.tab"]) and (space .. ":" .. l["herdr.tab"]) or nil,
+        same_tab = tab ~= nil and l["herdr.tab"] == tab,
+        kind = kind,
+        status = str(status.state) or "unknown",
+        cwd = str(fg.cwd) or str(t.cwd) or "",
+        title = (title and title ~= "") and title or kind,
+      })
+    end
+  end
+  return out
+end
+
+-- Submit: `hc send` pastes the text and presses Enter.
+function M.submit(terminal, text, exec)
+  exec = exec or exec_mod.default_exec
+  local r = exec({ M.bin(), "send", terminal, text })
+  if r.code ~= 0 then return false, failure("hc send", r) end
+  return true
+end
+
+-- Framed `hc connect` (src/app/rpc.rs): u32 LE channel, u8 kind, u32 LE length, payload.
+local DATA, CREDIT, CLOSE = 0, 1, 2
+
+local function u32(n)
+  return string.char(n % 256, math.floor(n / 256) % 256, math.floor(n / 65536) % 256, math.floor(n / 16777216) % 256)
+end
+
+local function get_u32(s, i)
+  local a, b, c, d = s:byte(i, i + 3)
+  return a + b * 256 + c * 65536 + d * 16777216
+end
+
+function M.frame(channel, kind, payload)
+  return u32(channel) .. string.char(kind) .. u32(#payload) .. payload
+end
+
+-- The whole frames at the front of `buf`, and what is left of it.
+function M.read_frames(buf)
+  local frames, i = {}, 1
+  while #buf - i + 1 >= 9 do
+    local len = get_u32(buf, i + 5)
+    if #buf - i + 1 < 9 + len then break end
+    table.insert(frames, { channel = get_u32(buf, i), kind = buf:byte(i + 4), payload = buf:sub(i + 9, i + 8 + len) })
+    i = i + 9 + len
+  end
+  return frames, buf:sub(i)
+end
+
+local function last(s, needle)
+  local at, from = nil, 1
+  while true do
+    local i = s:find(needle, from, true)
+    if not i then return at end
+    at, from = i, i + 1
+  end
+end
+
+-- What a paste of `text` sends: wrapped in bracketed paste when the program
+-- turned it on last (in the screen replay), else typed with newlines as CR.
+function M.paste_bytes(text, replay)
+  local on, off = last(replay, "\27[?2004h"), last(replay, "\27[?2004l")
+  if on and (not off or on > off) then
+    return "\27[200~" .. text:gsub("\27%[201~", "") .. "\27[201~"
+  end
+  return (text:gsub("\r\n", "\r"):gsub("\n", "\r"))
+end
+
+-- Paste without Enter: attach to the terminal as a second viewer at its own
+-- size (nothing resizes), read the screen replay for its paste mode, write the
+-- bytes, detach.
+function M.paste(terminal, text)
+  local res, err = M.call({ { "terminal.get", { terminal = terminal } } })
+  if not res then return false, err end
+  local cols, rows = res[1].cols or 80, res[1].rows or 24
+
+  local buf, hello, frames, exited = "", nil, {}, false
+  local ok, proc = pcall(vim.system, { M.bin(), "connect" }, {
+    stdin = true,
+    stdout = function(_, data)
+      if not data then return end
+      buf = buf .. data
+      if not hello then
+        local nl = buf:find("\n", 1, true)
+        if not nl then return end
+        hello, buf = buf:sub(1, nl - 1), buf:sub(nl + 1)
+      end
+      local got
+      got, buf = M.read_frames(buf)
+      vim.list_extend(frames, got)
+    end,
+  }, function() exited = true end)
+  if not ok then return false, "cannot run " .. M.bin() .. ": " .. tostring(proc) end
+
+  local function finish(okay, msg)
+    pcall(function() proc:write(nil) end)
+    if not exited then pcall(function() proc:kill(15) end) end
+    return okay, msg
+  end
+  local function wait_for(ms, cond)
+    vim.wait(ms, function() return exited or cond() end, 10)
+    return cond()
+  end
+
+  proc:write(vim.json.encode({ jsonrpc = "2.0", id = 0, method = "hello", params = { framed = true } }) .. "\n")
+  if not wait_for(5000, function() return hello ~= nil end) then
+    return finish(false, "hc connect: no reply from herdr-core")
+  end
+  local hok, hmsg = pcall(vim.json.decode, hello)
+  if not hok or type(hmsg) ~= "table" or hmsg.error then
+    return finish(false, "hc connect: " .. (hok and type(hmsg) == "table" and vim.inspect(hmsg.error) or "bad hello reply"))
+  end
+
+  local attach = vim.json.encode({ jsonrpc = "2.0", id = 1, method = "terminal.attach", params = {
+    terminal = terminal, cols = cols, rows = rows, history = 0, caller = vim.env.HC_TERMINAL_ID } })
+  proc:write(M.frame(0, DATA, attach))
+  local channel, attach_err
+  wait_for(5000, function()
+    for _, f in ipairs(frames) do
+      if f.channel == 0 then
+        local dok, msg = pcall(vim.json.decode, f.payload)
+        if dok and type(msg) == "table" and msg.id == 1 then
+          if msg.error then attach_err = msg.error.message or vim.inspect(msg.error) end
+          channel = type(msg.result) == "table" and msg.result.channel or nil
+          return true
+        end
+      end
+    end
+    return false
+  end)
+  if attach_err then return finish(false, "hc terminal.attach failed: " .. attach_err) end
+  if not channel then return finish(false, "hc terminal.attach: no reply from herdr-core") end
+  proc:write(M.frame(channel, CREDIT, u32(1048576)))
+
+  -- The replay comes right after the attach; a short quiet gap ends it.
+  local function replay()
+    local parts = {}
+    for _, f in ipairs(frames) do
+      if f.channel == channel and f.kind == DATA then table.insert(parts, f.payload) end
+    end
+    return table.concat(parts)
+  end
+  local deadline, seen = vim.uv.now() + 800, -1
+  while vim.uv.now() < deadline and not exited do
+    vim.wait(150, function() return exited end, 10)
+    if #frames == seen then break end
+    seen = #frames
+  end
+
+  proc:write(M.frame(channel, DATA, M.paste_bytes(text, replay())) .. M.frame(channel, CLOSE, ""))
+  -- Let the core take the input before the connection goes.
+  vim.wait(200, function() return exited end, 10)
+  return finish(true)
+end
+
+return M

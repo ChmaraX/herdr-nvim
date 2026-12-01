@@ -2,6 +2,12 @@
 local root = vim.fs.dirname(vim.fs.dirname(debug.getinfo(1, "S").source:sub(2)))
 package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.path
 
+-- The tests choose their host themselves: nothing of the Herdr (TUI, app or
+-- herdr-core terminal) this suite happens to run in may pick it for them.
+for name in pairs(vim.fn.environ()) do
+  if name:match("^HERDR_") or name:match("^HC_") then vim.env[name] = nil end
+end
+
 _G.T = { _tests = {} }
 function T.test(name, fn) table.insert(T._tests, { name = name, fn = fn }) end
 function T.eq(actual, expected, msg)

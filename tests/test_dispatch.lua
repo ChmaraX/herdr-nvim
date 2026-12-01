@@ -69,3 +69,23 @@ T.test("dispatch (app): a failed send names the app command", function()
     T.ok(err:match("app%-send") and err:match("boom"))
   end)
 end)
+
+T.test("dispatch (hc): submit is hc send", function()
+  local id = vim.env.HC_TERMINAL_ID
+  vim.env.HC_TERMINAL_ID = "t1"
+  local calls, exec = recorder()
+  local ok = dispatch.send("t2", "hi", { submit = true }, exec)
+  vim.env.HC_TERMINAL_ID = id
+  T.ok(ok)
+  T.eq(calls, { { "hc", "send", "t2", "hi" } })
+end)
+
+T.test("dispatch (hc): a paste is bracketed only when the agent asked for it", function()
+  local hc = require("herdr-nvim.hc")
+  T.eq(hc.paste_bytes("a\nb", "\27[?1049h\27[?2004h> "), "\27[200~a\nb\27[201~")
+  T.eq(hc.paste_bytes("a\nb", "\27[?2004h..\27[?2004l$ "), "a\rb", "unbracketed newlines would submit, as CR they type")
+  T.eq(hc.paste_bytes("x\27[201~y", "\27[?2004h"), "\27[200~xy\27[201~", "a payload can't end the paste early")
+  local frames, rest = hc.read_frames(hc.frame(7, 0, "hello") .. hc.frame(300, 2, "") .. "\0\0")
+  T.eq(frames, { { channel = 7, kind = 0, payload = "hello" }, { channel = 300, kind = 2, payload = "" } })
+  T.eq(rest, "\0\0")
+end)

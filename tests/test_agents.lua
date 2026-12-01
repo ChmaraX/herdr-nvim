@@ -119,3 +119,77 @@ T.test("agents (app): lists through the wrapper's app-agents and scopes by space
   T.eq(list[1].tab_id, "spA:tbB")
   T.eq(list[1].title, "pi")
 end)
+
+-- A herdr-core terminal outside the TUI (the person's own nvim in an app
+-- space, here or on a remote machine): agents come from `hc connect`.
+local function as_hc_terminal(fn)
+  local id = vim.env.HC_TERMINAL_ID
+  vim.env.HC_TERMINAL_ID = "t1"
+  local ok, err = pcall(fn)
+  vim.env.HC_TERMINAL_ID = id
+  if not ok then error(err, 0) end
+end
+
+local function hc_replies(me, terminals)
+  local lines = {
+    vim.json.encode({ id = 0, result = {} }),
+    vim.json.encode({ id = 1, result = me }),
+    vim.json.encode({ id = 2, result = { terminals = terminals } }),
+  }
+  return table.concat(lines, "\n") .. "\n"
+end
+
+local function term(address, space, tab, extra)
+  return vim.tbl_extend("force", {
+    address = address, state = "live", cwd = "/start", title = "",
+    labels = { ["herdr.space"] = space, ["herdr.tab"] = tab },
+  }, extra or {})
+end
+
+T.test("agents (hc): only this space's live agents, the tab marked, facts from status", function()
+  as_hc_terminal(function()
+    local seen
+    local out = hc_replies(term("t1", "spA", "tb1"), {
+      term("t1", "spA", "tb1", { status = { app = "pi", state = "idle" } }), -- this nvim's own terminal
+      term("t2", "spA", "tb1", { status = { app = "pi", state = "working" }, foreground = { cwd = "/repo" } }),
+      term("t3", "spA", "tb2", { status = { app = "claude", state = "idle" }, title = "fix tests" }),
+      term("t4", "spA", "tb1", { status = vim.NIL }),                            -- a shell, no status
+      term("t5", "spB", "tb9", { status = { app = "codex", state = "idle" } }), -- another space
+      term("t6", "spA", "tb1", { state = "finished", status = { app = "pi", state = "idle" } }),
+    })
+    local list, err = agents.list(function(argv, opts) seen = { argv, opts.stdin }; return { code = 0, stdout = out, stderr = "" } end)
+    T.eq(err, nil)
+    T.eq(seen[1], { "hc", "connect" })
+    T.ok(seen[2]:match('"terminal.get"') and seen[2]:match('"t1"'), "asks for its own terminal's space")
+    T.eq(vim.tbl_map(function(a) return a.pane_id end, list), { "t3", "t2" })
+    T.eq(list[2].kind, "pi")
+    T.eq(list[2].status, "working")
+    T.eq(list[2].cwd, "/repo")
+    T.eq(list[1].cwd, "/start", "no foreground: where it started")
+    T.eq(list[1].title, "fix tests")
+    T.eq(agents.resolve(list).pane_id, "t2", "the lone agent of this tab is picked")
+  end)
+end)
+
+T.test("agents (hc): a failure names what failed, and never falls back to the TUI", function()
+  as_hc_terminal(function()
+    local argvs = {}
+    local list, err = agents.list(function(argv)
+      table.insert(argvs, argv)
+      return { code = 1, stdout = "", stderr = "the core is not running" }
+    end)
+    T.eq(list, nil)
+    T.ok(err:match("hc connect") and err:match("not running"), err)
+    T.eq(#argvs, 1)
+    T.eq(argvs[1][1], "hc")
+  end)
+end)
+
+T.test("agents (hc): a terminal of no space says so", function()
+  as_hc_terminal(function()
+    local out = hc_replies(term("t1", nil, nil), {})
+    local list, err = agents.list(function() return { code = 0, stdout = out, stderr = "" } end)
+    T.eq(list, nil)
+    T.ok(err:match("no Herdr space"), err)
+  end)
+end)

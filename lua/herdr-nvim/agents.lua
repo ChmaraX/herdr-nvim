@@ -1,5 +1,6 @@
 local M = {}
 local exec_mod = require("herdr-nvim.exec")
+local hc = require("herdr-nvim.hc")
 
 -- The agent-list command for this host: the Herdr app's is the herdr-nvim
 -- binary's `app-agents`, which prints the TUI's `herdr agent list` shape.
@@ -9,6 +10,12 @@ local function list_argv()
 end
 
 function M.list(exec)
+  -- A herdr-core terminal outside the TUI: this space's agents through hc.
+  if exec_mod.host() == "hc" then
+    local list, err = hc.agents(exec)
+    if list then table.sort(list, function(x, y) return x.title < y.title end) end
+    return list, err
+  end
   exec = exec or exec_mod.default_exec
   local argv, name = list_argv()
   local r = exec(argv)
@@ -39,20 +46,19 @@ end
 
 -- Resolve the one agent to target without a picker, or nil when it's ambiguous.
 -- `list` is already workspace-scoped by M.list. Narrowest unambiguous match wins:
---   1. a single agent sharing the current tab (HERDR_TAB_ID) — the sibling pane,
---      same convention the file picker uses to find "the agent in this tab";
+--   1. a single agent sharing the current tab (HERDR_TAB_ID; in a herdr-core
+--      terminal, its `herdr.tab` label: `same_tab`) — the sibling pane, same
+--      convention the file picker uses to find "the agent in this tab";
 --   2. otherwise, a lone agent in the workspace.
 -- Anything ambiguous (2+ candidates) returns nil so the caller shows the picker.
 function M.resolve(list)
   if #list == 1 then return list[1] end
   local tab = vim.env.HERDR_TAB_ID
-  if tab then
-    local in_tab = {}
-    for _, a in ipairs(list) do
-      if a.tab_id == tab then table.insert(in_tab, a) end
-    end
-    if #in_tab == 1 then return in_tab[1] end
+  local in_tab = {}
+  for _, a in ipairs(list) do
+    if a.same_tab or (tab and a.tab_id == tab) then table.insert(in_tab, a) end
   end
+  if #in_tab == 1 then return in_tab[1] end
   return nil
 end
 

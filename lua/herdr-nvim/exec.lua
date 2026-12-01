@@ -6,13 +6,33 @@ function M.is_app()
   return vim.env.HERDR_NVIM_HOST == "app"
 end
 
+-- Where comments go from this nvim:
+--   "app": the app's own nvim (HERDR_NVIM_HOST=app), through the herdr-nvim binary;
+--   "tui": a herdr TUI pane (HERDR_PANE_ID), through the `herdr` CLI;
+--   "hc":  any other nvim in a herdr-core terminal (HC_TERMINAL_ID), local or on
+--          a remote machine of the app, through `hc` alone (no binary needed);
+--   "tui" again when none of these says otherwise (the `herdr` CLI's error then
+--          says what is missing).
+function M.host()
+  if M.is_app() then return "app" end
+  if vim.env.HERDR_PANE_ID then return "tui" end
+  if vim.env.HC_TERMINAL_ID then return "hc" end
+  return "tui"
+end
+
 -- The herdr-nvim binary, through the app wrapper when there is one.
 function M.self()
   return vim.env.HERDR_NVIM_SELF or "herdr-nvim"
 end
 
-function M.default_exec(argv)
-  local r = vim.system(argv, { text = true }):wait()
+-- Runs argv to the end. opts.stdin: text fed to it. A program that can't be
+-- started (not on PATH) is exit 127 with the reason, not a Lua error.
+function M.default_exec(argv, opts)
+  local ok, proc = pcall(vim.system, argv, { text = true, stdin = opts and opts.stdin })
+  if not ok then
+    return { code = 127, stdout = "", stderr = "cannot run " .. argv[1] .. ": " .. tostring(proc) }
+  end
+  local r = proc:wait()
   return { code = r.code, stdout = r.stdout or "", stderr = r.stderr or "" }
 end
 
