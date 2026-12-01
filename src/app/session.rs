@@ -10,17 +10,19 @@
 //!   with / as -, or every non-alphanumeric as - in newer versions>/<id>.jsonl`.
 //!
 //! Claude Code also records each running process's session in
-//! `sessions/<pid>.json` (`{"pid", "sessionId", "startedAt"}`), so its log is
-//! found by the terminal's foreground pid first, or a process under it (a
-//! launcher may run Claude Code as its child). A record left by a process that
-//! has ended may name a pid the system has since given to another process, so
-//! a record counts only if that process started no later than the record says
-//! Claude Code did. Finding the process's start and children needs `ps`
-//! (macOS, Linux); without it this step finds nothing. Otherwise, and for pi,
-//! the session is the newest log in that folder written since the program
-//! started. Two agents of
-//! the same kind in the same folder can't be told apart this way: the one
-//! written last wins.
+//! `sessions/<pid>.json` (`{"pid", "sessionId", "startedAt"}`, rewritten when
+//! the process switches session), so its log is found by the terminal's
+//! foreground pid first, or a process under it (a launcher may run Claude Code
+//! as its child). A record left by a process that has ended may name a pid the
+//! system has since given to another process, so a record counts only if that
+//! process started no later than the record says Claude Code did. The starts
+//! and children come from the OS process table (`daemon::process`: `ps`, or
+//! CIM on Windows), read only for a Claude terminal.
+//!
+//! Without a record that counts, and for pi, the session is the newest log in
+//! the folder written since the program started; two agents of the same kind
+//! in the same folder can't be told apart that way, and the one written last
+//! wins.
 
 use std::{
     env,
@@ -97,9 +99,12 @@ pub(crate) fn newest_since(
 /// What `find` learns about processes: when one started, and the processes
 /// under one, nearest first. In `find` they come from the OS process table
 /// (`daemon::process`, which keeps the platform code); tests make them up.
+/// `age` is the newest-log rule's start: no full table read for it (one `ps
+/// -p` on Unix, nothing on Windows), unless the table is read already.
 pub(crate) struct Processes<'a> {
     pub(crate) start: &'a dyn Fn(u64) -> Option<SystemTime>,
     pub(crate) descendants: &'a dyn Fn(u64) -> Vec<u64>,
+    pub(crate) age: &'a dyn Fn(u64) -> Option<SystemTime>,
 }
 
 /// When the terminal's program started: its foreground process's age, else
@@ -108,7 +113,7 @@ fn started(facts: &Value, processes: &Processes) -> Option<SystemTime> {
     let from_pid = facts
         .pointer("/foreground/pid")
         .and_then(Value::as_u64)
-        .and_then(|pid| (processes.start)(pid));
+        .and_then(|pid| (processes.age)(pid));
     from_pid.or_else(|| {
         let ms = facts.get("created_ms").and_then(Value::as_u64)?;
         Some(SystemTime::UNIX_EPOCH + Duration::from_millis(ms))
@@ -161,15 +166,16 @@ pub(crate) fn same_process(process: SystemTime, recorded: SystemTime) -> bool {
 }
 
 /// The log of the Claude Code session running as `pid`: its `<id>.jsonl` in
-/// one of `dirs` (the cwd's project folders), else in any project folder.
-/// None if `pid` has no record, or the process now running as `pid` isn't the
-/// one the record was written for.
+/// one of `dirs` (the cwd's project folders), else in any project folder;
+/// `Some(None)` if the session has no log yet (a fresh one). None if `pid` has
+/// no record, or the process now running as `pid` isn't the one the record was
+/// written for.
 fn claude_log_by_pid(
     claude: &Path,
     pid: u64,
     dirs: &[PathBuf],
     processes: &Processes,
-) -> Option<PathBuf> {
+) -> Option<Option<PathBuf>> {
     let text = std::fs::read_to_string(claude.join("sessions").join(format!("{pid}.json"))).ok()?;
     let (id, recorded) = registry_entry(&text, pid)?;
     if !same_process((processes.start)(pid)?, recorded) {
@@ -181,11 +187,13 @@ fn claude_log_by_pid(
         .flatten()
         .flatten()
         .map(|entry| entry.path());
-    dirs.iter()
-        .cloned()
-        .chain(others)
-        .map(|dir| dir.join(&file))
-        .find(|path| path.is_file())
+    Some(
+        dirs.iter()
+            .cloned()
+            .chain(others)
+            .map(|dir| dir.join(&file))
+            .find(|path| path.is_file()),
+    )
 }
 
 /// The session log of the agent in the terminal described by `facts`
@@ -204,9 +212,18 @@ pub(crate) fn find(facts: &Value) -> Option<AgentSession> {
         };
         table.tree(pid).into_iter().skip(1).map(u64::from).collect()
     };
+    let age = |pid: u64| match table.get() {
+        Some(loaded) => {
+            let up = loaded.as_ref()?.uptime(u32::try_from(pid).ok()?)?;
+            SystemTime::now().checked_sub(Duration::from_secs(up))
+        }
+        None => crate::daemon::process::age(u32::try_from(pid).ok()?)
+            .and_then(|up| SystemTime::now().checked_sub(Duration::from_secs(up))),
+    };
     let processes = Processes {
         start: &start,
         descendants: &descendants,
+        age: &age,
     };
     find_with(
         facts,
@@ -268,7 +285,10 @@ pub(crate) fn find_with(
         }
     };
     let path = match by_pid {
-        Some(path) => path,
+        // This terminal's own session, with no log yet: nothing it touched,
+        // never the newest log (another agent's).
+        Some(None) => return None,
+        Some(Some(path)) => path,
         None => {
             let since = started(facts, processes)?;
             let logs = dirs.iter().flat_map(|dir| logs_in(dir)).collect();
@@ -450,6 +470,7 @@ mod tests {
             let processes = Processes {
                 start: &start,
                 descendants: &descendants,
+                age: &start,
             };
             let facts = serde_json::json!({
                 "status": {"app": "claude-code"},
@@ -468,6 +489,7 @@ mod tests {
             let processes = Processes {
                 start: &start,
                 descendants: &descendants,
+                age: &start,
             };
             let facts = serde_json::json!({
                 "status": {"app": "claude-code"},
@@ -505,6 +527,16 @@ mod tests {
         let moved = c.log(&c.root.join("projects").join("-elsewhere"), "moved");
         c.record(3, "moved", 1000);
         assert_eq!(c.find(3, &[(3, 990)], &[]), Some(moved));
+    }
+
+    #[test]
+    fn a_fresh_claude_with_no_log_yet_is_not_given_its_neighbours() {
+        // Its record names a session with no log yet; the newest log in the
+        // folder is the other Claude's, and a child (a tool) has no record.
+        let c = Claude::new("fresh");
+        let _other = c.log(&c.project, "other");
+        c.record(6, "fresh", 1000);
+        assert_eq!(c.find(6, &[(6, 999), (7, 1001)], &[(7, 6)]), None);
     }
 
     #[test]
@@ -550,8 +582,8 @@ mod tests {
 
     #[test]
     fn an_unverifiable_record_falls_back_to_the_newest_log() {
-        // A record whose process start can't be read (no `ps`, as on
-        // Windows) is not trusted; the newest-log rule answers instead.
+        // A record whose process start can't be read (the process table
+        // failed) is not trusted; the newest-log rule answers instead.
         let c = Claude::new("unverified");
         let _recorded = c.log(&c.root.join("projects").join("-old"), "recorded");
         let newest = c.log(&c.project, "newest");
