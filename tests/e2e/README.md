@@ -17,6 +17,9 @@ A box is one Docker container that runs the real stack, offline, with both of he
 
 Use it to reproduce a bug and to verify a fix.
 
+**Dependencies follow the worktree:** `box up` runs on `hnv-box:deps-<hash>` (12 hex of the worktree's `Cargo.toml` + `Cargo.lock`); when that lockfile differs from main's, the first `up` builds it once (main's image + its crates, only those two files as context) and prints the time.
+Main's own lockfile and every later `up` build nothing; main's deps image and the 4 newest others are kept, older ones pruned.
+
 **Isolation:** the box runs with `--network none` and holds no credentials. The worktree is mounted read-only at `/work`. You run git on the host. Several boxes can run at once; each has its own herdr server, its own cargo target volume and its own proof directory. Boxes carry the Docker label `hnv.box=1`; `box down`/`ls` only touch containers and volumes with that label.
 
 **Code you did not write (external PRs) never runs on the host.** Build and test it only in the box: `box test <item>` (see below), and record tapes with `box record`. Do not run its `cargo test`, `cargo build` or lua tests on your machine.
@@ -218,4 +221,3 @@ Use video (GIF) when the bug takes several steps to show. Use a screenshot when 
 - **The terminal is VHS's ttyd/xterm.js in headless Chromium.** It is not Ghostty, kitty or iTerm, so terminal-specific rendering can differ.
 - **pi's replies are scripted.** You test herdr-nvim's reaction to agent activity, not model behaviour. Other agents (claude, codex) are not installed.
 - **herdr, the Herdr app, herdr-core and pi versions are fixed at `box build` time** (`versions.txt`). Rebuild to pick up new releases; only the last layers rebuild.
-- **The worktree's `Cargo.lock` must use the dependencies the image precompiled.** If it adds a crate, `box up` fails with a clear message; rebuild with `box build --src <worktree>`.
