@@ -26,9 +26,9 @@ LUA
     ;;
   play)
     app type '2G\ac'; sleep 1; app type 'submit me'; app key Return; sleep 0.5
-    app type '\aS'; sleep 4                       # submitted: pi answers
+    app type '\aS'; sleep 4; app key Return      # submitted: pi answers (Return: past a wrapped notice)
     app type '3G\ac'; sleep 1; app type 'paste me'; app key Return; sleep 0.5
-    app type '\as'; sleep 2                       # pasted, not submitted
+    app type '\as'; sleep 2; app key Return      # pasted, not submitted
     app type '1G\ai'; sleep 4                     # a reference, not submitted
     ;;
   check)
