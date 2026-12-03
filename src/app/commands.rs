@@ -69,13 +69,6 @@ pub(crate) fn show_pick(pick: Pick) -> Result<()> {
             println!("{}", json!({"empty": "No agent in this space"}));
             return Ok(());
         }
-        Pick::Nothing => {
-            println!(
-                "{}",
-                json!({"empty": "Nothing to pick yet: the agent has no session log here, the folder is not a git repo, and no file paths are on its screen"})
-            );
-            return Ok(());
-        }
         Pick::Ready { handoff, cwd } => (handoff, cwd),
     };
     let mut argv = super::env::self_argv()?;

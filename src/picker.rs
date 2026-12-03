@@ -16,7 +16,8 @@
 
 use std::io::{self, Write};
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use crossterm::{
@@ -31,6 +32,7 @@ use crossterm::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::bridge::Gathered;
 use crate::candidates::Candidate;
 use crate::fff::{FffHit, FffIndex};
 
@@ -48,16 +50,21 @@ const AMBER: Color = Color::Rgb {
 /// Handoff document exchanged between the bridge and the picker overlay.
 #[derive(Serialize, Deserialize)]
 pub struct Handoff {
+    /// Empty when the picker starts: it gathers them from `agent` while it
+    /// shows, and writes them back with `chosen` on Enter.
     pub candidates: Vec<Candidate>,
     /// Index into `candidates`; written back by the picker on Enter.
     pub chosen: Option<usize>,
+    /// The agent pane the candidates come from.
+    pub agent: String,
     pub workspace: String,
     /// Tab the pick-file action was invoked from; the finisher opens/reuses the
     /// sidebar in this tab.
     pub tab: String,
     /// Pane focused when the action was invoked (used as the `Ctx` focused pane).
     pub focused_pane: String,
-    /// Pane's foreground cwd, so the picker can render smart/relative paths.
+    /// The agent pane's foreground cwd: the repo search's root, and what
+    /// paths are shown relative to.
     pub cwd: String,
     /// Max entries the default (empty-query) view shows, from
     /// `config.picker.max_files`.
@@ -297,6 +304,34 @@ pub fn compute_matches_fff(
     merge_fff_tier(cands, displays, session, fff.search(query))
 }
 
+/// Add each fff hit that is not a candidate yet as a plain repo file (not
+/// agent-touched), so it can be shown and picked by index. Only while the
+/// agent's files are still being gathered: the pool is empty then, and
+/// typing must still search the repo.
+pub fn adopt_fff_hits(
+    cands: &mut Vec<Candidate>,
+    displays: &mut Vec<String>,
+    display: &dyn Fn(&str) -> String,
+    hits: &[FffHit],
+) {
+    let known: std::collections::HashSet<String> = cands.iter().map(|c| c.path.clone()).collect();
+    for hit in hits {
+        if known.contains(&hit.path) {
+            continue;
+        }
+        displays.push(display(&hit.path));
+        cands.push(Candidate {
+            path: hit.path.clone(),
+            line: None,
+            is_edit: false,
+            newly_created: false,
+            session: false,
+            touched_unix: None,
+            diff_stat: None,
+        });
+    }
+}
+
 /// How many matches the view shows: capped to `max_files` when `query` is
 /// empty (the session default view), or every match once the user types. Pure,
 /// unit tested.
@@ -345,14 +380,25 @@ pub fn picker_cmd() -> Result<()> {
     if fff.is_none() {
         eprintln!("herdr-nvim: fff index failed to initialize; fuzzy fallback tier is empty");
     }
-    if let Some(chosen) = run_overlay(
-        &handoff.candidates,
+    // The slow part (the agent's session, git over the whole repo) runs
+    // while the picker already shows and takes typing. The thread is never
+    // joined: the process exits with the picker, whatever it is doing.
+    let (tx, gathering) = std::sync::mpsc::channel();
+    let agent = handoff.agent.clone();
+    let scan_lines = config.picker.scan_lines;
+    std::thread::spawn(move || {
+        let gathered = crate::bridge::gather(&mut *crate::host::ops().herdr(), &agent, scan_lines);
+        let _ = tx.send(gathered.map_err(|error| format!("{error:#}")));
+    });
+    if let Some((chosen, candidates)) = run_overlay(
+        gathering,
         &handoff.cwd,
         home.as_deref(),
         handoff.max_files,
         now,
         fff.as_ref(),
     )? {
+        handoff.candidates = candidates;
         handoff.chosen = Some(chosen);
         let encoded = serde_json::to_string(&handoff)?;
         std::fs::write(&handoff_path, encoded)
@@ -385,36 +431,83 @@ impl Drop for TerminalGuard {
     }
 }
 
-/// Run the interactive overlay. Returns `Some(index)` into `cands` on Enter,
-/// or `None` if the user dismissed it (Esc/Ctrl-c) or there is nothing to pick.
+/// What the picker knows of the agent's files.
+enum Gathering {
+    /// Still gathering: typing searches the repo (fff) meanwhile.
+    Loading(Receiver<Result<Gathered, String>>),
+    Done,
+    /// Gathering found nothing, or failed: why, shown in the count's place.
+    Empty(String),
+}
+
+/// Why the picker has no agent files to list.
+const NOTHING_TO_PICK: &str =
+    "nothing yet: no session log, no git changes, no paths on the agent's screen";
+
+/// Run the interactive overlay while `gathering` delivers the candidates.
+/// Returns the chosen index and the candidates it indexes into on Enter, or
+/// `None` if the user dismissed it (Esc/Ctrl-c).
 fn run_overlay(
-    cands: &[Candidate],
+    gathering: Receiver<Result<Gathered, String>>,
     cwd: &str,
     home: Option<&str>,
     max_files: u32,
     now: u64,
     fff: Option<&FffIndex>,
-) -> Result<Option<usize>> {
-    if cands.is_empty() {
-        return Ok(None);
-    }
-    // Display paths depend only on cwd/home, not the query -- compute once.
-    let displays: Vec<String> = cands
-        .iter()
-        .map(|c| display_path(&c.path, cwd, home))
-        .collect();
-    let session_total = cands.iter().filter(|c| c.session).count();
+) -> Result<Option<(usize, Vec<Candidate>)>> {
+    let mut cands: Vec<Candidate> = Vec::new();
+    // Display paths depend only on cwd/home, not the query: one per candidate.
+    let display = |path: &str| display_path(path, cwd, home);
+    let mut displays: Vec<String> = Vec::new();
+    let mut session_total = 0;
+    let mut state = Gathering::Loading(gathering);
 
     let _guard = TerminalGuard::enter()?;
     let mut query = QueryLine::default();
     let mut cursor = 0usize;
 
     loop {
+        if let Gathering::Loading(rx) = std::mem::replace(&mut state, Gathering::Done) {
+            state = match rx.try_recv() {
+                Ok(Ok(gathered)) => {
+                    // Repo files adopted while loading are re-listed by the
+                    // gather (`list_repo_files`) with their facts.
+                    cands = gathered.candidates;
+                    displays = cands.iter().map(|c| display(&c.path)).collect();
+                    session_total = cands.iter().filter(|c| c.session).count();
+                    if cands.is_empty() {
+                        Gathering::Empty(NOTHING_TO_PICK.to_owned())
+                    } else {
+                        Gathering::Done
+                    }
+                }
+                Ok(Err(error)) => Gathering::Empty(format!("agent files: {error}")),
+                Err(TryRecvError::Empty) => Gathering::Loading(rx),
+                Err(TryRecvError::Disconnected) => {
+                    Gathering::Empty("agent files: gathering stopped".to_owned())
+                }
+            };
+        }
+        let loading = matches!(state, Gathering::Loading(_));
         let text = query.text.as_str();
         let matches = match (fff, text.is_empty()) {
-            (_, true) => default_view(cands),
-            (Some(index), false) => compute_matches_fff(cands, &displays, text, index),
-            (None, false) => session_tier_matches(cands, &displays, text),
+            (_, true) => default_view(&cands),
+            (Some(index), false) => {
+                if loading {
+                    let hits = index.search(text);
+                    adopt_fff_hits(&mut cands, &mut displays, &display, &hits);
+                    let session = session_tier_matches(&cands, &displays, text);
+                    merge_fff_tier(&cands, &displays, session, hits)
+                } else {
+                    compute_matches_fff(&cands, &displays, text, index)
+                }
+            }
+            (None, false) => session_tier_matches(&cands, &displays, text),
+        };
+        let status = match &state {
+            Gathering::Loading(_) => Some("loading agent files…"),
+            Gathering::Empty(why) if text.is_empty() => Some(why.as_str()),
+            _ => None,
         };
         let shown = visible_count(matches.len(), text, max_files);
         let visible = &matches[..shown];
@@ -424,17 +517,21 @@ fn run_overlay(
         let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 20));
         let viewport = viewport_rows(rows);
         render(
-            cands,
+            &cands,
             &displays,
             visible,
             cursor,
             &query,
+            status,
             session_total,
             now,
             cols,
             rows,
         )?;
 
+        if loading && !event::poll(Duration::from_millis(40)).context("polling terminal")? {
+            continue;
+        }
         let Event::Key(key) = event::read().context("reading terminal event")? else {
             continue;
         };
@@ -445,7 +542,13 @@ fn run_overlay(
         let last = visible.len().saturating_sub(1);
         match key.code {
             KeyCode::Esc => return Ok(None),
-            KeyCode::Enter => return Ok(visible.get(cursor).map(|m| m.index)),
+            // Nothing under the cursor (still loading, or no match): Enter
+            // waits rather than closing the picker on nothing.
+            KeyCode::Enter => {
+                if let Some(chosen) = visible.get(cursor).map(|m| m.index) {
+                    return Ok(Some((chosen, cands)));
+                }
+            }
             KeyCode::Up => cursor = cursor.saturating_sub(1),
             KeyCode::Down => cursor = (cursor + 1).min(last),
             KeyCode::PageUp => cursor = cursor.saturating_sub(viewport),
@@ -627,6 +730,7 @@ fn render(
     visible: &[FilterMatch],
     cursor: usize,
     query: &QueryLine,
+    status: Option<&str>,
     session_total: usize,
     now: u64,
     cols: u16,
@@ -641,7 +745,9 @@ fn render(
 
     // Query line (row 1: one blank top-pad row above it), with a dim count
     // right-aligned.
-    let count = if query.text.is_empty() {
+    let count = if let Some(status) = status {
+        status.to_owned()
+    } else if query.text.is_empty() {
         format!("{session_total} files")
     } else {
         format!("{} matches", visible.len())

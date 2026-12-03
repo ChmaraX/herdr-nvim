@@ -105,10 +105,11 @@ pub fn target_agent_pane(
         .with_context(|| format!("no agent panes found in workspace {workspace}"))
 }
 
-/// Phase 1: read the target agent pane, gather candidates from the three
-/// read-only layers (session mining, git worktree status, scrape), and open
-/// the picker (the host's own way: a TUI popup, or the app's dialog).
-/// `--list` prints the candidates instead.
+/// Phase 1: find the target agent pane and its folder (cheap: no agent is
+/// said at once), then open the picker (the host's own way: a TUI popup, or
+/// the app's dialog) at once. The picker gathers the candidates ([`gather`])
+/// while it already shows and takes typing. `--list` gathers and prints the
+/// candidates instead.
 fn start_pick() -> Result<()> {
     let host = host::ops();
     let ctx = host.ctx()?;
@@ -119,30 +120,21 @@ fn start_pick() -> Result<()> {
         Ok(target) => target,
         Err(error) => return host.show_pick(Pick::NoAgent(error)),
     };
-    let snapshot = herdr.pane_snapshot(&target)?;
-    let lines = effective_scan_lines(config.picker.scan_lines, snapshot.scroll);
-    let text = herdr.read_pane(&target, lines)?;
-
-    let cwd = snapshot.cwd;
-    let candidates = gather_candidates(snapshot.agent_session.as_ref(), &text, &cwd, &|path| {
-        path.is_file()
-    });
 
     if crate::argv::args().any(|arg| arg == "--list") {
-        let session = snapshot.agent_session.map(|s| s.value);
+        let gathered = gather(&mut *herdr, &target, config.picker.scan_lines)?;
         println!(
             "{}",
-            serde_json::json!({"agent": target, "session": session, "candidates": candidates})
+            serde_json::json!({"agent": target, "session": gathered.session, "candidates": gathered.candidates})
         );
         return Ok(());
     }
-    if candidates.is_empty() {
-        return host.show_pick(Pick::Nothing);
-    }
 
+    let cwd = herdr.pane_snapshot(&target)?.cwd;
     let handoff = Handoff {
-        candidates,
+        candidates: Vec::new(),
         chosen: None,
+        agent: target,
         workspace: ctx.workspace.clone(),
         tab: ctx.tab.clone(),
         focused_pane: ctx.focused_pane.clone(),
@@ -151,6 +143,32 @@ fn start_pick() -> Result<()> {
     };
     let handoff = write_handoff(&handoff)?;
     host.show_pick(Pick::Ready { handoff, cwd })
+}
+
+/// What [`gather`] found for an agent pane.
+pub(crate) struct Gathered {
+    pub candidates: Vec<Candidate>,
+    /// The agent's session (its log path or id), when herdr knows it.
+    pub session: Option<String>,
+}
+
+/// Read the `agent` pane and gather candidates from the three read-only
+/// layers (session mining, git worktree status, scrape). The slow part of a
+/// pick: the picker runs it in the background (`picker_cmd`).
+pub(crate) fn gather(herdr: &mut dyn Herdr, agent: &str, scan_lines: u32) -> Result<Gathered> {
+    let snapshot = herdr.pane_snapshot(agent)?;
+    let lines = effective_scan_lines(scan_lines, snapshot.scroll);
+    let text = herdr.read_pane(agent, lines)?;
+    let candidates = gather_candidates(
+        snapshot.agent_session.as_ref(),
+        &text,
+        &snapshot.cwd,
+        &|path| path.is_file(),
+    );
+    Ok(Gathered {
+        candidates,
+        session: snapshot.agent_session.map(|s| s.value),
+    })
 }
 
 /// Gather candidates from all three layers given the pane's already-fetched
@@ -404,14 +422,6 @@ pub(crate) fn open_picker(handoff_path: &str) -> Result<()> {
     Ok(())
 }
 
-/// Show a herdr notification (best-effort, falling back to stderr) that no file
-/// paths were found. Callers exit 0 after this — an empty result is not an error.
-pub(crate) fn notify_no_candidates() {
-    if !notify("No file paths found in agent output") {
-        eprintln!("herdr-nvim: no file paths found in agent output");
-    }
-}
-
 /// Show a herdr notification titled "herdr-nvim"; `false` if it could not be
 /// shown.
 fn notify(body: &str) -> bool {
@@ -566,6 +576,7 @@ mod tests {
         let out_of_range = Handoff {
             candidates: Vec::new(),
             chosen: Some(3),
+            agent: "w1:p2".into(),
             workspace: "w1".into(),
             tab: "w1:t1".into(),
             focused_pane: "w1:p1".into(),
