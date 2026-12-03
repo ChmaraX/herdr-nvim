@@ -146,8 +146,8 @@ The tree's keys (LazyVim's Snacks explorer defaults; `?` lists them):
   the text around it, or reloading, draws nothing again; a save keeps the
   diagrams on screen. A theme switch draws the other theme's, and switching
   back finds them still there. Link references resolve in every text part.
-- **Picker** reads the tab's agent: its session log (pi or Claude Code) since
-  the agent started, then git changes; with no log, the paths on its screen.
+- **Picker** reads the tab's agent: its session log (pi or Claude Code, with its
+  sub-agents) since the agent started, then git changes; with no log, the paths on its screen.
   ⏎ opens the file in the tab's nvim, Esc closes. With nothing to list, an
   8-second warning toast says why.
 - **Comments to the agent** (nvim, `<leader>a…`): `ac` comments the line or

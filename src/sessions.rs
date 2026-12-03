@@ -5,7 +5,7 @@
 //! files.
 
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum RawOp {
@@ -31,17 +31,28 @@ fn is_agy(agent_kind: &str) -> bool {
 /// Resolve a session's transcript text from disk, given the pane's
 /// `AgentSession` metadata and cwd.
 ///
-/// For `kind == "path"` the value is the file itself. For `kind == "id"` only
-/// a session id is known, so the transcript is located in each agent's
-/// standard on-disk layout. Every lookup degrades to `None` on any miss --
-/// `read_to_string(..).ok()` already yields `None` for a missing file, so no
-/// separate `exists()` guard is needed.
+/// A Claude Code transcript, however it was found, comes with its sub-agents'
+/// transcripts appended (`with_claude_subagents`). Any miss is `None`.
 pub(crate) fn load_session_text(
     session: &crate::herdr::AgentSession,
     cwd: &Path,
 ) -> Option<String> {
+    let path = locate_session_file(session, cwd)?;
+    let text = std::fs::read_to_string(&path).ok()?;
+    Some(if session.agent == "claude" {
+        with_claude_subagents(&path, text)
+    } else {
+        text
+    })
+}
+
+/// The pane's session file. For `kind == "path"` the value is the file
+/// itself. For `kind == "id"` only a session id is known, so the file is
+/// located in each agent's standard on-disk layout. `None` when no such file
+/// exists.
+fn locate_session_file(session: &crate::herdr::AgentSession, cwd: &Path) -> Option<PathBuf> {
     if session.kind == "path" {
-        return std::fs::read_to_string(&session.value).ok();
+        return Some(PathBuf::from(&session.value));
     }
     let home = crate::home::home_dir()?;
     let agent = session.agent.as_str();
@@ -51,29 +62,26 @@ pub(crate) fn load_session_text(
         // slug is the cwd with `/` mapped to `-`.
         let projects_dir = home.join(".claude/projects");
         let slug = cwd.to_string_lossy().replace('/', "-");
-        let direct = projects_dir
-            .join(&slug)
-            .join(format!("{}.jsonl", session.value));
-        if let Ok(text) = std::fs::read_to_string(&direct) {
-            return Some(text);
+        let file_name = format!("{}.jsonl", session.value);
+        let direct = projects_dir.join(&slug).join(&file_name);
+        if direct.is_file() {
+            return Some(direct);
         }
         // The slug encoding drifts across Claude versions (dots/underscores
         // are also mapped to `-`), so fall back to scanning every project dir
         // for `<id>.jsonl`. Session ids are unique, so the first hit is right.
-        for entry in std::fs::read_dir(&projects_dir).ok()?.flatten() {
-            let candidate = entry.path().join(format!("{}.jsonl", session.value));
-            if let Ok(text) = std::fs::read_to_string(&candidate) {
-                return Some(text);
-            }
-        }
-        None
+        std::fs::read_dir(&projects_dir)
+            .ok()?
+            .flatten()
+            .map(|entry| entry.path().join(&file_name))
+            .find(|candidate| candidate.is_file())
     } else if is_agy(agent) {
         // Antigravity: one transcript per session id under a fixed subpath.
-        let transcript = home
-            .join(".gemini/antigravity-cli/brain")
-            .join(&session.value)
-            .join(".system_generated/logs/transcript.jsonl");
-        std::fs::read_to_string(transcript).ok()
+        Some(
+            home.join(".gemini/antigravity-cli/brain")
+                .join(&session.value)
+                .join(".system_generated/logs/transcript.jsonl"),
+        )
     } else if agent == "pi" {
         // pi nests sessions under a per-cwd slug dir with a timestamp-prefixed
         // filename: `~/.pi/agent/sessions/<cwd-slug>/<ts>_<id>.jsonl`. The slug
@@ -92,9 +100,7 @@ pub(crate) fn load_session_text(
                 let name = file.file_name();
                 let name = name.to_string_lossy();
                 if name.ends_with(".jsonl") && name.contains(&*session.value) {
-                    if let Ok(text) = std::fs::read_to_string(file.path()) {
-                        return Some(text);
-                    }
+                    return Some(file.path());
                 }
             }
         }
@@ -102,6 +108,37 @@ pub(crate) fn load_session_text(
     } else {
         None
     }
+}
+
+/// Append the transcripts of a Claude Code session's sub-agents to the
+/// session's own text. Claude Code writes each sub-agent (Task/Agent tool)
+/// to `<id>/subagents/agent-*.jsonl` beside `<id>.jsonl`, in the same record
+/// format, so files edited by delegated work are only visible there.
+/// `mine_session` restores time order across the appended files.
+fn with_claude_subagents(session_file: &Path, mut text: String) -> String {
+    let Some(stem) = session_file.file_stem() else {
+        return text;
+    };
+    let subagents_dir = session_file.with_file_name(stem).join("subagents");
+    let Ok(entries) = std::fs::read_dir(&subagents_dir) else {
+        return text;
+    };
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+        .collect();
+    files.sort();
+    for file in files {
+        let Ok(sub) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&sub);
+    }
+    text
 }
 
 /// Per-agent session file shape: everything that differs between agents'
@@ -284,8 +321,11 @@ pub(crate) struct Mined {
 /// empty `Mined` -- never a crash or misparse, so callers can always fall
 /// through to the git/scrape layers (brief).
 ///
-/// Reduction rule: scan `RawEvent`s in file order (== chronological, oldest
-/// first, since JSONL is append-only). For each path, remember the *first*
+/// Reduction rule: scan `RawEvent`s oldest first. For pi and agy that is
+/// file order (JSONL is append-only); a Claude text also carries its
+/// sub-agents' transcripts appended after the session's own
+/// (`load_session_text`), so its events are first put in time order
+/// (`order_chronologically`), before any path is resolved. For each path, remember the *first*
 /// op seen (`newly_created = first_op == RawOp::Write`), whether *any*
 /// Edit/Write event was seen (`was_edited`), and the *latest* `unix_ts`
 /// among *all* its events, read or edit/write alike (`last_touch_unix`).
@@ -304,7 +344,7 @@ pub(crate) fn mine_session(
 ) -> Mined {
     let raw: Vec<RawEvent> = match agent_kind {
         "pi" => parse_session(text, &PI_DIALECT),
-        "claude" => parse_session(text, &CLAUDE_DIALECT),
+        "claude" => order_chronologically(parse_session(text, &CLAUDE_DIALECT)),
         _ if is_agy(agent_kind) => parse_session(text, &AGY_DIALECT),
         _ => Vec::new(),
     };
@@ -360,6 +400,28 @@ pub(crate) fn mine_session(
         touches,
         first_op_unix,
     }
+}
+
+/// Stable-sort events by timestamp. Sub-agent transcripts are appended after
+/// the parent session's, so file order alone no longer means time order. An
+/// event without a timestamp takes the timestamp of the event before it in
+/// the concatenated text. Across a file boundary that is the previous file's
+/// last one, not a neighbour in its own transcript: the files are
+/// concatenated, not merged per file, which only misplaces an untimed event
+/// at the very start of a sub-agent transcript.
+fn order_chronologically(events: Vec<RawEvent>) -> Vec<RawEvent> {
+    let mut last_ts = 0;
+    let mut keyed: Vec<(u64, RawEvent)> = events
+        .into_iter()
+        .map(|event| {
+            if let Some(ts) = event.unix_ts {
+                last_ts = ts;
+            }
+            (last_ts, event)
+        })
+        .collect();
+    keyed.sort_by_key(|(ts, _)| *ts);
+    keyed.into_iter().map(|(_, event)| event).collect()
 }
 
 /// Parses `YYYY-MM-DDTHH:MM:SS[.fff]Z` (UTC only) into unix seconds. `None`
@@ -558,6 +620,61 @@ mod tests {
         assert!(!touch.newly_created);
         // 2026-07-22T11:08:00.000Z, verified via `date -u -r 1784718480`.
         assert_eq!(touch.last_touch_unix, Some(1784718480));
+    }
+
+    /// The fixture session as the picker loads it when the session arrives
+    /// as a file path (the Herdr app always reports Claude sessions so).
+    fn claude_subagents_fixture() -> String {
+        let session_file = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/claude_subagents/sess-1.jsonl");
+        let session = crate::herdr::AgentSession {
+            agent: "claude".to_owned(),
+            kind: "path".to_owned(),
+            value: session_file.to_string_lossy().into_owned(),
+        };
+        load_session_text(&session, Path::new("/repo")).unwrap()
+    }
+
+    #[test]
+    fn claude_subagent_edits_are_mined_in_time_order() {
+        let mined = mine_session("claude", &claude_subagents_fixture(), &as_logged);
+        let paths: Vec<&str> = mined.touches.iter().map(|t| t.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "/repo/plans/design.md",
+                "/repo/plans/notes.md",
+                "/repo/src/lib.rs",
+            ]
+        );
+        // Only the file tools count: the Agent and Bash calls and the
+        // `.meta.json` sidecar add nothing.
+        // The sub-agent wrote design.md (10:01) before the parent read it
+        // (10:05), so it counts as created this session.
+        let design = &mined.touches[0];
+        assert!(design.newly_created);
+        assert!(design.was_edited);
+        // 2026-07-19T10:05:00Z, verified via `date -u -r 1784455500`.
+        assert_eq!(design.last_touch_unix, Some(1784455500));
+        assert!(mined.touches[1].was_edited);
+        // 2026-07-19T10:01:00Z, verified via `date -u -r 1784455260`.
+        assert_eq!(mined.first_op_unix, Some(1784455260));
+    }
+
+    #[test]
+    fn untimed_event_keeps_its_neighbours_when_ordering() {
+        let event = |path: &str, unix_ts| RawEvent {
+            path: path.to_owned(),
+            op: RawOp::Read,
+            unix_ts,
+        };
+        let ordered = order_chronologically(vec![
+            event("/b", Some(20)),
+            event("/b-untimed", None),
+            event("/a", Some(10)),
+        ]);
+        let paths: Vec<&str> = ordered.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, ["/a", "/b", "/b-untimed"]);
     }
 
     #[test]
