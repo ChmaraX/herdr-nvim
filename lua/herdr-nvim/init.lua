@@ -2,7 +2,6 @@ local M = {}
 local comments = require("herdr-nvim.comments")
 local prompt = require("herdr-nvim.prompt")
 local agents = require("herdr-nvim.agents")
-local dispatch = require("herdr-nvim.dispatch")
 local ui = require("herdr-nvim.ui")
 
 M.config = { prefix = "<leader>a", keymaps = true, clear_after_send = true }
@@ -134,7 +133,7 @@ local function deliver_to_agent(build_payload, opts, on_sent)
       vim.notify("herdr-nvim: " .. agents.display(agent) .. " is working — sending anyway", vim.log.levels.WARN)
     end
     local payload = build_payload(agent)
-    local ok, derr = dispatch.send(agent.pane_id, payload, opts)
+    local ok, derr = agents.send(agent.pane_id, payload, opts)
     if not ok then
       vim.notify("herdr-nvim: " .. derr, vim.log.levels.ERROR)
       return

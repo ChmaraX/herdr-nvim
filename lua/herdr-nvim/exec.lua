@@ -6,19 +6,19 @@ function M.is_app()
   return vim.env.HERDR_NVIM_HOST == "app"
 end
 
--- Where comments go from this nvim:
---   "app": the app's own nvim (HERDR_NVIM_HOST=app), through the herdr-nvim binary;
+-- Where comments go from this nvim (`agents.lua` picks the backend by it):
+--   "app": every nvim in a Herdr app terminal, through `hc`: the app's own
+--          nvim (HERDR_NVIM_HOST=app), and any other nvim in a herdr-core
+--          terminal (HC_TERMINAL_ID), on this computer or a remote machine;
 --   "tui": a herdr TUI pane or the sidebar's daemon (HERDR_PANE_ID or
 --          HERDR_WORKSPACE_ID), through the `herdr` CLI; it wins over
---          HC_TERMINAL_ID, which a TUI started inside a core terminal passes on;
---   "hc":  any other nvim in a herdr-core terminal (HC_TERMINAL_ID), local or on
---          a remote machine of the app, through `hc` alone (no binary needed);
---   "tui" again when none of these says otherwise (the `herdr` CLI's error then
+--          HC_TERMINAL_ID, which a TUI started inside a core terminal passes
+--          on; and when nothing says otherwise (the `herdr` CLI's error then
 --          says what is missing).
 function M.host()
   if M.is_app() then return "app" end
   if vim.env.HERDR_PANE_ID or vim.env.HERDR_WORKSPACE_ID then return "tui" end
-  if vim.env.HC_TERMINAL_ID then return "hc" end
+  if vim.env.HC_TERMINAL_ID then return "app" end
   return "tui"
 end
 

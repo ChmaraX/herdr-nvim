@@ -16,11 +16,14 @@ Review comments on code lines in nvim, sent to an agent as one prompt, plus bare
 
 Open a file in the sidebar, or in the user's own nvim with the plugin installed. Comment on lines, then send them to an agent running in a herdr pane of the same workspace.
 
-Hosts (`exec.host()`): the app's own nvim (`HERDR_NVIM_HOST=app`) sends through the binary's `app-agents` / `app-send`; a herdr TUI pane (`HERDR_PANE_ID`) through the `herdr` CLI; any other nvim in a herdr-core terminal (`HC_TERMINAL_ID`: the user's own nvim in an app space, local or on a remote machine) through `hc` alone (`hc.lua`): the agents of this terminal's `herdr.space`, `hc send` to submit, `terminal.attach` over `hc connect` to paste without Enter. A stale herdr TUI server on that machine is never asked.
+Two backends behind `agents.lua` (`list`, `send`), chosen by `exec.host()`:
+- `tui` (`tui.lua`): a herdr TUI pane or the sidebar (`HERDR_PANE_ID` / `HERDR_WORKSPACE_ID`), through the `herdr` CLI.
+- `app` (`hc.lua`): every nvim in a Herdr app terminal, through `hc` alone, no herdr-nvim binary: the app's own nvim (`HERDR_NVIM_HOST=app`; its space and tab from `HERDR_TAB_ID`) and the user's own nvim (`HC_TERMINAL_ID`; its terminal's `herdr.space` label), local or on a remote machine. This space's agents only; `hc send` to submit; `terminal.attach` over framed `hc connect` to paste without Enter. A stale herdr TUI server on that machine is never asked.
 
 ## Driving it in the box
 
-- App, own nvim (the `hc` host): `tests/e2e/scenes/comments-own-nvim-app.sh`, or by hand: `app space ~/demo`, `app do pane.split '{"direction":"right","argv":["pi"]}'`, then `app hc send t1 "nvim -u <init prepending /opt/herdr-nvim to rtp, calling setup()> src/greet.js"`; `app type '2G\ac'`, text, `app key Return`, `app type '\aS'`; `app screen t2` shows the prompt in pi. `\as` / `\ai` leave it in pi's input (`[paste #1 …]`), unsent.
+- App, the app's own nvim (cmd-e): `tests/e2e/scenes/comments-app-pane.sh`. A pi in another space must get nothing.
+- App, the user's own nvim: `tests/e2e/scenes/comments-own-nvim-app.sh`, or by hand: `app space ~/demo`, `app do pane.split '{"direction":"right","argv":["pi"]}'`, then `app hc send t1 "nvim -u <init prepending /opt/herdr-nvim to rtp, calling setup()> src/greet.js"`; `app type '2G\ac'`, text, `app key Return`, `app type '\aS'`; `app screen t2` shows the prompt in pi. `\as` / `\ai` leave it in pi's input (`[paste #1 …]`), unsent.
 
 - Full loop (edit, picker, comment, `\aS`, pi's reply): `smoke/journey.tape` with `smoke/journey.scenario.json`. See [journeys](journeys.md).
 - Setup: start `pi` in `~/demo`, `Wait+Screen /mock-1/`, then `Ctrl+B` `e` and `:e src/greet.js`. pi needs no prompt for send or ref.

@@ -243,8 +243,9 @@ const TRUECOLOR_FROM_ENV: &str =
 
 /// The app host's daemon outlives the terminal that started it, so it must
 /// not keep that terminal's identity (`hc` would treat the daemon's sends as
-/// the terminal's), and its Lua calls herdr-nvim back (`HERDR_NVIM_SELF`,
-/// see `herdr-nvim.agents`/`dispatch`) with the app context it inherits:
+/// the terminal's; its comments find their space from `HERDR_TAB_ID`, see
+/// `herdr-nvim.hc`), and its Lua calls herdr-nvim back (`HERDR_NVIM_SELF`,
+/// see `herdr-nvim.app`) with the app context it inherits:
 /// through the mod's launcher, so a long-lived nvim's callbacks run the
 /// newest install, not the runtime it started with (which an upgrade may
 /// prune once nothing reports it). Only the launcher's short runs touch the

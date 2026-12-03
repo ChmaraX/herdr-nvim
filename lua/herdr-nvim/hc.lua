@@ -1,14 +1,12 @@
--- Comments from any nvim in a herdr-core terminal (HC_TERMINAL_ID): the
--- person's own nvim in a Herdr app space, on this computer or on a remote
--- machine (`hc machine add`), with nothing of herdr-nvim there but this Lua.
--- `hc` in a terminal talks to that machine's core, the one running the
--- space's agents, so it needs no herdr-nvim binary:
---   * agents: this terminal's space (its `herdr.space` label), and the live
---     terminals of that space whose program reports a status, as the binary's
---     `app-agents` (src/app/host.rs `agents_in`) counts them;
+-- The Herdr app's comment backend: `hc`, from every nvim in an app terminal:
+-- the app's own nvim (its daemon, HERDR_NVIM_HOST=app) and the person's own
+-- nvim (HC_TERMINAL_ID), on this computer or on a remote machine (`hc machine
+-- add`), where nothing of herdr-nvim is needed but this Lua. `hc` talks to
+-- its machine's core, the one running the space's agents.
+--   * agents: the live terminals of this space whose program reports a status;
 --   * submit: `hc send` (paste, then Enter once the person pauses typing);
---   * paste without Enter: `terminal.attach` over `hc connect`, as the
---     binary's `rpc::paste` does (the hc CLI has no paste-only command).
+--   * paste without Enter: `terminal.attach` over framed `hc connect` (the hc
+--     CLI and `terminal.send` always press Enter).
 local exec_mod = require("herdr-nvim.exec")
 
 local M = {}
@@ -65,33 +63,40 @@ local function str(v) return type(v) == "string" and v ~= "" and v or nil end
 -- A JSON object, or {} for anything else (null decodes to vim.NIL).
 local function obj(v) return type(v) == "table" and v or {} end
 
--- This space's agents, in agents.lua's shape. `same_tab` marks the ones in
--- this terminal's own tab, for the auto-pick.
+-- This space's agents: live, reporting a status, in a tab of this space,
+-- never this nvim's own terminal. `same_tab` marks this tab's, for the
+-- auto-pick. The app's own nvim, a daemon with no terminal, knows its tab as
+-- HERDR_TAB_ID (`<space>:<tab>`); any other nvim asks the core for its
+-- terminal's labels.
 function M.agents(exec)
-  local me = vim.env.HC_TERMINAL_ID
-  local res, err = M.call({ { "terminal.get", { terminal = me } }, { "terminal.list", vim.empty_dict() } }, exec)
+  local me = str(vim.env.HC_TERMINAL_ID)
+  local space, tab = (vim.env.HERDR_TAB_ID or ""):match("^([^:]+):(.+)$")
+  local calls = { { "terminal.list", vim.empty_dict() } }
+  if me then
+    table.insert(calls, 1, { "terminal.get", { terminal = me } })
+  elseif not space then
+    return nil, "this nvim is in no Herdr app terminal"
+  end
+  local res, err = M.call(calls, exec)
   if not res then return nil, err end
-  local labels = obj(obj(res[1]).labels)
-  local space, tab = str(labels["herdr.space"]), str(labels["herdr.tab"])
-  if not space then
-    return nil, "this terminal (" .. me .. ") is in no Herdr space: open nvim in a terminal of the space"
+  if me then
+    local labels = obj(obj(res[1]).labels)
+    space, tab = str(labels["herdr.space"]), str(labels["herdr.tab"])
+    if not space then
+      return nil, "this terminal (" .. me .. ") is in no Herdr space: open nvim in a terminal of the space"
+    end
   end
   local out = {}
-  local terminals = obj(obj(res[2]).terminals)
-  for _, t in ipairs(terminals) do
+  for _, t in ipairs(obj(obj(res[#res]).terminals)) do
     t = obj(t)
     local l = obj(t.labels)
     local status = type(t.status) == "table" and t.status or nil
     local t_tab = str(l["herdr.tab"])
-    -- As the binary's `agents_in`: live, reporting a status, shown by the app
-    -- (a space and a tab label); here also: this space only, never itself.
     if t.state == "live" and status and str(t.address) and t.address ~= me
       and l["herdr.space"] == space and t_tab then
       local kind = str(status.app) or "agent"
       table.insert(out, {
         pane_id = t.address,
-        workspace_id = space,
-        tab_id = space .. ":" .. t_tab,
         same_tab = t_tab == tab,
         kind = kind,
         status = str(status.state) or "unknown",
@@ -103,15 +108,15 @@ function M.agents(exec)
   return out
 end
 
--- Submit: `hc send` pastes the text and presses Enter.
-function M.submit(terminal, text, exec)
+function M.send(terminal, text, submit, exec)
+  if not submit then return M.paste(terminal, text) end
   exec = exec or exec_mod.default_exec
   local r = exec({ M.bin(), "send", terminal, text })
   if r.code ~= 0 then return false, failure("hc send", r) end
   return true
 end
 
--- Framed `hc connect` (src/app/rpc.rs): u32 LE channel, u8 kind, u32 LE length, payload.
+-- Framed `hc connect` (after `hello {framed: true}`): u32 LE channel, u8 kind, u32 LE length, payload.
 local DATA, CREDIT, CLOSE = 0, 1, 2
 
 local function u32(n)
