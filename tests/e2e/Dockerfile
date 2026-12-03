@@ -14,6 +14,8 @@
 #          lib.sh and probe.py for the app side)
 
 ARG RUST_IMAGE=rust:1-bookworm
+# The image a deps-overlay build stacks on (box up passes main's image).
+ARG DEPS_BASE=hnv-box:latest
 
 # ---------------------------------------------------------------- manifests
 # Normalize the root package version so a release bump does not invalidate
@@ -23,6 +25,24 @@ COPY --from=src Cargo.toml Cargo.lock /m/
 RUN sed -i '0,/^version = .*/s//version = "0.0.0"/' /m/Cargo.toml \
  && awk 'BEGIN{p=0} /^name = "herdr-nvim"$/{p=1; print; next} p==1 && /^version = /{print "version = \"0.0.0\""; p=0; next} {p=0; print}' /m/Cargo.lock > /m/Cargo.lock.n \
  && mv /m/Cargo.lock.n /m/Cargo.lock
+
+# ---------------------------------------------------------------- deps overlay (box up)
+# Built only with --target deps-overlay, when a worktree's Cargo.toml/Cargo.lock
+# differ from main's: main's whole image plus one layer that fetches and
+# precompiles that lockfile's crates the same way as the deps layer below.
+# /cargo-target already holds main's crates, so only the new or changed ones
+# compile. Nothing but the two manifests comes from the worktree.
+FROM ${DEPS_BASE} AS deps-overlay
+USER box
+COPY --from=manifests --chown=box:box /m/Cargo.toml /m/Cargo.lock /work/
+RUN cd /work && mkdir -p src examples \
+ && echo 'fn main() {}' > src/main.rs \
+ && for e in $(awk '/^\[\[example\]\]/{x=1;next} x&&/^name *=/{gsub(/[" ]/,"");sub(/name=/,"");print;x=0}' Cargo.toml); do cp src/main.rs "examples/$e.rs"; done \
+ && CARGO_NET_OFFLINE=false cargo fetch --locked \
+ && cargo build --release --locked --offline \
+ && rm -rf /cargo-target/release/herdr-nvim* /cargo-target/release/deps/herdr_nvim-* \
+           /cargo-target/release/.fingerprint/herdr-nvim-* \
+ && rm -rf /work/*
 
 # ---------------------------------------------------------------- base OS
 FROM ${RUST_IMAGE} AS base
