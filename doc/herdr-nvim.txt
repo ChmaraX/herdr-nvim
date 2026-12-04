@@ -77,8 +77,12 @@ touches the pending comments.
 REQUIREMENTS                                           *herdr-nvim-requirements*
 
 - Neovim >= 0.10
-- herdr >= 0.7.5, running inside a herdr session
-- The `herdr` CLI available on PATH (lists agents, sends comments)
+- One of:
+  - herdr >= 0.7.5, running inside a herdr session, with the `herdr` CLI on
+    PATH (lists agents, sends comments);
+  - a terminal of the Herdr desktop app (herdr-core), also in a space on a
+    remote machine: `hc` on PATH or beside the app (lists the space's agents,
+    sends comments). No herdr-nvim binary is needed there.
 ================================================================================
 INSTALLATION                                           *herdr-nvim-installation*
 
