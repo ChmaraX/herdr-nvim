@@ -69,9 +69,8 @@ pub struct Opened {
 pub enum Pick {
     /// No agent pane to read in this workspace (why).
     NoAgent(anyhow::Error),
-    /// The agent's session, git and screen gave no file.
-    Nothing,
-    /// The candidates are in the handoff file; the picker runs in `cwd`.
+    /// The handoff file names the agent; the picker runs in `cwd` (the
+    /// agent's folder) and gathers the candidates itself.
     Ready { handoff: String, cwd: PathBuf },
 }
 
@@ -128,14 +127,10 @@ impl HostOps for Tui {
         maneuver::read_ctx(&mut CliHerdr)
     }
 
-    /// A floating popup pane; nothing to pick is a toast, no agent an error.
+    /// A floating popup pane; no agent is an error.
     fn show_pick(&self, pick: Pick) -> Result<()> {
         match pick {
             Pick::NoAgent(error) => Err(error),
-            Pick::Nothing => {
-                crate::bridge::notify_no_candidates();
-                Ok(())
-            }
             Pick::Ready { handoff, .. } => crate::bridge::open_picker(&handoff),
         }
     }
