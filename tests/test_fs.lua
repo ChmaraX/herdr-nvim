@@ -276,17 +276,38 @@ if WIN then
   end)
 end
 
-T.test("fs: cd moves nvim to the folder it is given, once", function()
-  local root = tmpdir()
-  local before = vim.fn.getcwd()
+T.test("fs: follow moves the tab's folder, and nvim's cwd only when the person didn't", function()
+  local a, b, c = tmpdir(), tmpdir(), tmpdir()
+  local before, kept = vim.fn.getcwd(), vim.g.herdr_nvim_folder
+  local function cwd() return vim.uv.fs_realpath(vim.fn.getcwd()) end
   local ok, err = pcall(function()
-    local r = run({ op = "cd", path = root .. "/src" })
-    T.eq(r.ok, true)
-    T.eq(r.moved, true)
-    T.eq(r.cwd, root .. "/src")
-    T.eq(run({ op = "cd", path = root .. "/src/" }).moved, false)
-    T.ok(run({ op = "cd", path = root .. "/src/a.txt" }).error:find("not a folder"))
+    vim.cmd.cd(a)
+    vim.g.herdr_nvim_folder = a
+    -- nvim still in the old folder: both move.
+    local r = run({ op = "follow", path = b })
+    T.eq({ r.folder, r.moved, r.cd }, { b, true, true })
+    T.eq(cwd(), b)
+    -- The same folder (as a subfolder's repo top it is the same path), home, /: nothing.
+    T.eq(run({ op = "follow", path = b .. "/" }).moved, false)
+    T.eq(run({ op = "follow", path = vim.uv.os_homedir() }).moved, false)
+    T.eq(run({ op = "follow", path = "/" }).moved, false)
+    T.eq(vim.g.herdr_nvim_folder, b)
+    -- The person's own :cd stays; the tab's folder still moves.
+    vim.cmd.cd(c .. "/src")
+    r = run({ op = "follow", path = a })
+    T.eq({ r.folder, r.moved, r.cd }, { a, true, false })
+    T.eq(cwd(), c .. "/src")
+    -- A window's :lcd stays, and so does the global cwd under it.
+    vim.cmd.cd(a)
+    vim.cmd.lcd(c)
+    r = run({ op = "follow", path = b })
+    T.eq({ r.moved, r.cd }, { true, false })
+    T.eq(cwd(), c)
+    T.eq(vim.fn.haslocaldir(), 1)
+    T.eq(vim.uv.fs_realpath(vim.fn.getcwd(-1, -1)), a)
+    T.ok(run({ op = "follow", path = a .. "/src/a.txt" }).error:find("not a folder"))
   end)
   vim.cmd.cd(vim.fn.fnameescape(before))
+  vim.g.herdr_nvim_folder = kept
   assert(ok, err)
 end)

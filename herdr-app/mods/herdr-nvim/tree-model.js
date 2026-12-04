@@ -26,18 +26,21 @@ async function each(items, fn) {
 
 export class TreeModel {
   constructor() {
+    this.opened = new Map(); // root -> its open folders, for a return to it
     this.reset(null);
     this.showHidden = false;
     this.showIgnored = false;
   }
 
+  // A new root, with the folders that were open when it was last shown.
   reset(root) {
+    if (this.root) this.opened.set(this.root, this.open);
     this.version = (this.version ?? 0) + 1;
     this.root = root;
     this.marksAt = 0;
     this.entries = new Map(); // folder -> [{name, dir, hidden, ignored}]
     this.loads = new Map(); // folder -> the latest listing's number
-    this.open = new Set();
+    this.open = new Set(root ? this.opened.get(root) : []);
     this.marks = {};
   }
 

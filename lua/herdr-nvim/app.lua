@@ -163,9 +163,11 @@ end
 
 -- What this nvim tells the tab's tree, in one JSON file
 -- ($HERDR_NVIM_CURRENT_FILE, which the tree watches): `file` (the current
--- real file), `cwd` (`:pwd`, the tab's folder), `tree_key` (its presses, []
--- for none) and `leader`, `focus` (a stamp from the last FocusGained). Each
--- change rewrites the whole file through a rename, so it is never half read.
+-- real file), `folder` (the tab's folder, the tree's root: where this nvim
+-- started, then where `fs.lua` `follow` moved it), `cwd` (`:pwd`, which may
+-- differ), `tree_key` (its presses, [] for none) and `leader`, `focus` (a
+-- stamp from the last FocusGained). Each change rewrites the whole file
+-- through a rename, so it is never half read.
 M.state = {}
 
 function M.write_state(changes)
@@ -283,6 +285,8 @@ function M.explore_on_ui()
 end
 
 function M.setup()
+  vim.g.herdr_nvim_folder = vim.g.herdr_nvim_folder or real(vim.fn.getcwd(-1, -1))
+  M.write_state({ folder = vim.g.herdr_nvim_folder })
   local group = vim.api.nvim_create_augroup("herdr-nvim-app", { clear = true })
   vim.api.nvim_create_autocmd({ "BufEnter", "DirChanged" }, { group = group, callback = write_current })
   -- A rename of the current file (the tree's `r`, done in a helper window)

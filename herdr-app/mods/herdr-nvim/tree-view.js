@@ -23,7 +23,6 @@ const TREE_KEY = ["space", "e"];
 import { GIT_EVERY_MS, TreeModel } from "./tree-model.js";
 import { markOf } from "./tree.js";
 import { KeyboardHandover, TabRoots } from "./tree-parts.js";
-import { MOVED } from "./cwd-sync.js";
 
 const HINT = "? keys";
 
@@ -53,7 +52,6 @@ export class Tree {
     this.roots = new TabRoots();
     this.handover = new KeyboardHandover(this.handle, () => this.nvimFocusStamp());
     this.revealed = shared("herdr-nvim.reveal")?.n ?? 0;
-    this.moves = shared(MOVED)?.n ?? 0;
     cx.spawn(async (cx) => {
       for (;;) {
         const command = await nextCommand();
@@ -79,9 +77,9 @@ export class Tree {
     });
   }
 
-  // Follow the focused tab. The root is the tab's folder (where the tab's
-  // nvim works, as a real path), or one the person chose with `.` / ⌫ for
-  // this tab; focusing another pane of the tab never moves it.
+  // Follow the focused tab. The root is the tab's folder (the one its nvim
+  // keeps, as a real path: RECIPE.md "The tab's folder"), or one the person
+  // chose with `.` / ⌫ for this tab.
   follow(cx) {
     const next = place(this.place);
     const moved = next.tab !== this.place?.tab || next.machine !== this.place?.machine || (!this.rootTab && next.cwd);
@@ -96,13 +94,10 @@ export class Tree {
       return this.setRoot(null, cx);
     }
     this.rootTab = next.tab;
-    const moves = shared(MOVED)?.n;
     cx.spawn(async (cx) => {
       const now = await current(next);
       if (this.place?.tab !== next.tab) return;
-      // nvim moved meanwhile (cwd-sync.js): `now` may be from before.
-      const m = shared(MOVED);
-      this.adopt(next.tab, m?.n !== moves && m.tab === next.tab ? canonical(m.cwd) : now.tab_root ?? next.cwd, cx);
+      this.adopt(next.tab, now.tab_root ?? next.cwd, cx);
       this.watchCurrent(next, cx, now);
     });
   }
@@ -204,12 +199,14 @@ export class Tree {
       // (a batch naming the folder itself may be anything), and it redraws
       // only for a new file or a new FocusGained.
       let seen = await this.nvimState();
+      if (this.currentGen === gen && seen.folder) this.adopt(where.tab, seen.folder, cx);
       while (this.currentGen === gen) {
         const changed = await changesIn(dirname(watch));
         if (this.currentGen !== gen) return;
         // Its own file, or the temp file nvim renames over it.
         if (changed.length && !changed.some((p) => key(p).startsWith(key(watch)) || same(p, dirname(watch)))) continue;
         const now = await this.nvimState();
+        if (now.folder && now.folder !== seen.folder) this.adopt(where.tab, now.folder, cx);
         if (now.file && now.file !== seen.file) await this.reveal(now.file, cx);
         // nvim took the keyboard, maybe: draw the focus again (a file
         // outside the root reveals nothing, so this is its own check).
@@ -220,7 +217,8 @@ export class Tree {
   }
 
   // What the tab's nvim tells the tree, one JSON file (lua/herdr-nvim/app.lua
-  // `write_state`): {file, cwd, tree_key, leader, focus}; {} before it wrote.
+  // `write_state`): {file, folder, cwd, tree_key, leader, focus}; {} before
+  // it wrote.
   async nvimState() {
     // Only the shown tab's file: right after a switch the old one is no
     // answer for this tab.
@@ -228,7 +226,7 @@ export class Tree {
     const text = ours ? await readTextFile(this.watching).catch(() => null) : null;
     let state = {};
     try { state = (text && JSON.parse(text)) || {}; } catch {}
-    return { ...state, file: canonical(state.file), cwd: canonical(state.cwd) };
+    return { ...state, file: canonical(state.file), folder: canonical(state.folder) };
   }
 
   // What the tab's nvim wrote on its last FocusGained.
@@ -244,7 +242,7 @@ export class Tree {
     // Once the tree watches the tab's state file, it holds both (real paths,
     // app.lua `write_state`): no process. Before, herdr-nvim answers.
     const state = this.watching && this.watchingTab === this.place.tab ? await this.nvimState() : null;
-    const { file, tab_root } = state?.cwd ? { file: state.file ?? null, tab_root: state.cwd } : await current(this.place);
+    const { file, tab_root } = state?.folder ? { file: state.file ?? null, tab_root: state.folder } : await current(this.place);
     if (seq !== this.revealSeq) return;
     if (tab_root && !same(tab_root, this.tabRoot)) this.adopt(this.rootTab, tab_root, cx);
     if (file && inside(file, this.model.root ?? "")) await this.reveal(file, cx);
@@ -597,14 +595,6 @@ export class Tree {
         await this.model.reload().catch(() => {});
         if (this.rootGen === gen) cx.notify();
       });
-    }
-    // The tab's nvim moved to the tab's terminal's folder (cwd-sync.js): so
-    // does the root. Only that move: nvim's own `:lcd`s and `autochdir`
-    // leave the tree where it is.
-    const moved = shared(MOVED);
-    if (moved && moved.n !== this.moves) {
-      this.moves = moved.n;
-      if (moved.tab === this.rootTab) this.adopt(moved.tab, canonical(moved.cwd), cx);
     }
     const reveal = shared("herdr-nvim.reveal");
     if (reveal && reveal.n !== this.revealed) {
