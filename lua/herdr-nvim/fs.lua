@@ -344,9 +344,11 @@ function ops.follow(req)
   local cwd = realpath(vim.fn.getcwd(-1, -1))
   local cd = old ~= nil and cwd ~= nil and key(cwd) == key(old)
     and vim.fn.haslocaldir(0) == 0 and vim.fn.haslocaldir(-1, 0) == 0
+  -- Before the :cd, whose DirChanged writes the state again: every write
+  -- from here on names the new folder, so a tree that reads only one sees it.
   vim.g.herdr_nvim_folder = path
-  if cd then vim.cmd.cd(vim.fn.fnameescape(path)) end
   require("herdr-nvim.app").write_state({ folder = path })
+  if cd then vim.cmd.cd(vim.fn.fnameescape(path)) end
   return { ok = true, folder = path, moved = true, cd = cd }
 end
 
