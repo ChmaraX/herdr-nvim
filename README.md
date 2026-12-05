@@ -109,7 +109,7 @@ Prefer nvim's own explorer (Snacks, neo-tree, nvim-tree)? Set
 ## The file picker
 
 `cmd-o` opens on the files the tab's agent touched this session, newest
-first. It reads them from the agent's session log (pi or Claude Code), adds
+first. It reads them from the agent's session log (pi or Claude Code, with its sub-agents), adds
 uncommitted git changes, and with no log falls back to the paths on the
 agent's screen. The cursor starts on the newest file, so `⏎` opens it with
 no typing.

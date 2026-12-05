@@ -154,7 +154,8 @@ The tree's keys (LazyVim's Snacks explorer defaults; `?` lists them):
   the text around it, or reloading, draws nothing again; a save keeps the
   diagrams on screen. A theme switch draws the other theme's, and switching
   back finds them still there. Link references resolve in every text part.
-- **Picker** reads the tab's agent: its session log (pi or Claude Code) since
+- **Picker** reads the tab's agent: its session log (pi or Claude Code, with its
+  sub-agents) since
   the agent started, then git changes; with no log, the paths on its screen.
   A Claude Code log is the one Claude records for the terminal's process (or
   a process under it, for a launcher), checked against when that process
