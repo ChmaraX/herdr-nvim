@@ -279,7 +279,8 @@ end
 T.test("fs: follow moves the tab's folder, and nvim's cwd only when the person didn't", function()
   local a, b, c = tmpdir(), tmpdir(), tmpdir()
   local before, kept = vim.fn.getcwd(), vim.g.herdr_nvim_folder
-  local function cwd() return vim.uv.fs_realpath(vim.fn.getcwd()) end
+  local function real(path) return vim.fs.normalize(vim.uv.fs_realpath(path)) end
+  local function cwd() return real(vim.fn.getcwd()) end
   local ok, err = pcall(function()
     vim.cmd.cd(a)
     vim.g.herdr_nvim_folder = a
@@ -304,7 +305,7 @@ T.test("fs: follow moves the tab's folder, and nvim's cwd only when the person d
     T.eq({ r.moved, r.cd }, { true, false })
     T.eq(cwd(), c)
     T.eq(vim.fn.haslocaldir(), 1)
-    T.eq(vim.uv.fs_realpath(vim.fn.getcwd(-1, -1)), a)
+    T.eq(real(vim.fn.getcwd(-1, -1)), a)
     T.ok(run({ op = "follow", path = a .. "/src/a.txt" }).error:find("not a folder"))
   end)
   vim.cmd.cd(vim.fn.fnameescape(before))
