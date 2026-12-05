@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::{
     config::SidebarPosition,
     daemon,
-    herdr::{CliHerdr, Dir, Layout},
+    herdr::{CliHerdr, Dir, Edge, Layout, PaneRect},
     layout::plan_rebuild,
     state::{self, Phase, StateFile},
 };
@@ -91,6 +91,15 @@ pub fn toggle(h: &mut dyn Layout, ctx: &Ctx) -> Result<()> {
     // through to recover() below instead, which already knows how to close
     // an orphaned sidebar AND replay parked moves.
     if let Some(sidebar) = live_open_sidebar(h, &ctx.tab)? {
+        // Remember the size the user left it at, for the next open in any
+        // tab. Best-effort: a failed measure must not keep it from closing.
+        if let Some(share) = h
+            .pane_rects(&ctx.tab)
+            .ok()
+            .and_then(|rects| sidebar_share(&rects, &sidebar))
+        {
+            let _ = state::save_sidebar_size(share);
+        }
         h.close_pane(&sidebar)?;
         state::remove(&ctx.tab)?;
         return Ok(());
@@ -192,9 +201,8 @@ fn open(h: &mut dyn Layout, ctx: &Ctx, position: SidebarPosition) -> Result<()> 
         SidebarPosition::Left | SidebarPosition::Right => Dir::Right,
         SidebarPosition::Top | SidebarPosition::Bottom => Dir::Down,
     };
-    // Note: unlike the old `split_pane(.., 0.5, ..)`, `plugin pane open` takes
-    // no ratio, so the sidebar opens at herdr's default split (~50%). If an
-    // exact width is ever required, follow this with a `pane resize`.
+    // `plugin pane open` takes no ratio, so the sidebar opens at herdr's
+    // default split (~50%); `restore_size` below gives it its remembered size.
     //
     // `sidebar_cmd` execs `nvim --remote-ui` as soon as its pane opens and
     // reads its UI size from the pty at attach time, but the layout moves
@@ -254,6 +262,13 @@ fn open(h: &mut dyn Layout, ctx: &Ctx, position: SidebarPosition) -> Result<()> 
     if let Some((_, placeholder)) = parking {
         h.close_pane(&placeholder)?;
     }
+    // Give the sidebar the size it had when it was last closed, now that the
+    // layout is final and before nvim attaches (the ready marker below), so
+    // nvim draws at that size from its first frame. Best-effort, like the
+    // resync: a sidebar at herdr's default size is still a good sidebar.
+    if let Some(share) = state::load_sidebar_size() {
+        let _ = restore_size(h, &ctx.tab, &sidebar, position, share);
+    }
     // Every branch must end with an explicit winsize resync (see
     // `Herdr::sync_pane_sizes`): on a single-pane tab with a Right/Bottom
     // sidebar, `open_sidebar_pane` is the only layout-touching call, so
@@ -274,6 +289,55 @@ fn open(h: &mut dyn Layout, ctx: &Ctx, position: SidebarPosition) -> Result<()> 
     state_file.parked.clear();
     state_file.sidebar_pane = Some(sidebar);
     state::save(&state_file)
+}
+
+/// Pure: the sidebar's share of the tab across its split: its width when it
+/// runs the tab's full height (left/right), its height when it runs the full
+/// width (top/bottom). Measured on the sidebar's own geometry, not the
+/// configured position, which may have changed since it opened. `None` if
+/// `sidebar` is not among `rects`, or spans both or neither (alone in the
+/// tab, or not a sidebar any more): no size worth remembering.
+fn sidebar_share(rects: &[PaneRect], sidebar: &str) -> Option<f64> {
+    let pane = rects.iter().find(|rect| rect.pane_id == sidebar)?;
+    let width = rects.iter().map(|rect| rect.x + rect.w).max()?;
+    let height = rects.iter().map(|rect| rect.y + rect.h).max()?;
+    let full_height = pane.y == 0 && pane.h == height;
+    let full_width = pane.x == 0 && pane.w == width;
+    match (full_height, full_width) {
+        (true, false) => Some(f64::from(pane.w) / f64::from(width)),
+        (false, true) => Some(f64::from(pane.h) / f64::from(height)),
+        _ => None,
+    }
+}
+
+/// Resize the freshly opened `sidebar` to `share` of the tab. The sidebar is
+/// a child of the tab's root split (it was split off the lone anchor, and
+/// every other pane is rebuilt inside the anchor's side), so `pane resize`'s
+/// amount, a fraction of that split, is a fraction of the whole tab.
+fn restore_size(
+    h: &mut dyn Layout,
+    tab: &str,
+    sidebar: &str,
+    position: SidebarPosition,
+    share: f64,
+) -> Result<()> {
+    let Some(current) = sidebar_share(&h.pane_rects(tab)?, sidebar) else {
+        return Ok(());
+    };
+    let delta = share - current;
+    // Under a cell either way is noise from rounding the split to cells.
+    if delta.abs() < 0.01 {
+        return Ok(());
+    }
+    // The edges the sidebar's inner border moves toward to grow or shrink it.
+    let (grow, shrink) = match position {
+        SidebarPosition::Right => (Edge::Left, Edge::Right),
+        SidebarPosition::Left => (Edge::Right, Edge::Left),
+        SidebarPosition::Bottom => (Edge::Up, Edge::Down),
+        SidebarPosition::Top => (Edge::Down, Edge::Up),
+    };
+    let edge = if delta > 0.0 { grow } else { shrink };
+    h.resize_pane(sidebar, edge, delta.abs())
 }
 
 pub fn recover(h: &mut dyn Layout, tab: &str) -> Result<()> {
@@ -659,9 +723,107 @@ mod tests {
             state::save(&open_state()).unwrap();
             let mut h = mock_with_alive_sidebar();
             toggle(&mut h, &ctx()).unwrap();
-            assert_eq!(h.ops, vec!["alive wT:p99", "close wT:p99"]);
+            assert_eq!(h.ops, vec!["alive wT:p99", "rects wT:t1", "close wT:p99"]);
             assert!(state::load("wT:t1").unwrap().is_none());
         });
+    }
+
+    /// A sidebar that does not sit beside the tab when it closes has no size
+    /// worth keeping: alone in the tab, or nested. Its axis comes from where
+    /// it is, not from a position changed since. (A zoomed tab is no special
+    /// case: herdr 0.9 reports its panes at their unzoomed rects.)
+    #[test]
+    fn only_a_sidebar_beside_the_tab_is_measured() {
+        let right = [rect("wT:p1", 0, 0, 70, 40), rect("wT:p99", 70, 0, 30, 40)];
+        assert_eq!(sidebar_share(&right, "wT:p99"), Some(0.3));
+        let bottom = [rect("wT:p1", 0, 0, 100, 30), rect("wT:p99", 0, 30, 100, 10)];
+        assert_eq!(sidebar_share(&bottom, "wT:p99"), Some(0.25));
+        assert_eq!(
+            sidebar_share(&[rect("wT:p99", 0, 0, 100, 40)], "wT:p99"),
+            None
+        );
+        let nested = [
+            rect("wT:p1", 0, 0, 50, 40),
+            rect("wT:p2", 50, 0, 50, 20),
+            rect("wT:p99", 50, 20, 50, 20),
+        ];
+        assert_eq!(sidebar_share(&nested, "wT:p99"), None);
+    }
+
+    /// The size the user left the sidebar at survives the close and is put
+    /// back on the next open, for every position, and stays in bounds.
+    #[test]
+    fn sidebar_reopens_at_the_size_it_was_closed_at() {
+        let cases = [
+            // (position, sidebar rect when closed, expected resize on reopen)
+            (
+                SidebarPosition::Right,
+                rect("wT:p99", 70, 0, 30, 100),
+                "resize wT:p99 Right amount:0.200",
+            ),
+            (
+                SidebarPosition::Left,
+                rect("wT:p99", 0, 0, 70, 100),
+                "resize wT:p99 Right amount:0.200",
+            ),
+            (
+                SidebarPosition::Bottom,
+                rect("wT:p99", 0, 75, 100, 25),
+                "resize wT:p99 Down amount:0.250",
+            ),
+            (
+                SidebarPosition::Top,
+                rect("wT:p99", 0, 0, 100, 2),
+                "resize wT:p99 Up amount:0.400",
+            ),
+        ];
+        for (position, closed, resize) in cases {
+            with_state_dir(|| {
+                // Close: the tab is the anchor plus the resized sidebar.
+                let (ax, ay, aw, ah) = match position {
+                    SidebarPosition::Right => (0, 0, 70, 100),
+                    SidebarPosition::Left => (70, 0, 30, 100),
+                    SidebarPosition::Bottom => (0, 0, 100, 75),
+                    SidebarPosition::Top => (0, 2, 100, 98),
+                };
+                let sidebar = closed.clone();
+                let measured =
+                    sidebar_share(&[rect("wT:p1", ax, ay, aw, ah), sidebar], "wT:p99").unwrap();
+                state::save_sidebar_size(measured).unwrap();
+
+                // Reopen on a single-pane tab: herdr opens it at half.
+                let half = match position {
+                    SidebarPosition::Right => rect("wT:p99", 50, 0, 50, 100),
+                    SidebarPosition::Left => rect("wT:p99", 0, 0, 50, 100),
+                    SidebarPosition::Bottom => rect("wT:p99", 0, 50, 100, 50),
+                    SidebarPosition::Top => rect("wT:p99", 0, 0, 100, 50),
+                };
+                let mut h = mock_1pane();
+                h.pane_rects_results
+                    .push_back(Ok(vec![rect("wT:p1", 0, 0, 100, 100), half]));
+                if matches!(position, SidebarPosition::Left | SidebarPosition::Top) {
+                    h.create_tab_results
+                        .push_back(Ok(("wT:t9".into(), "wT:p90".into())));
+                }
+                open(&mut h, &ctx(), position).unwrap();
+                let at = h
+                    .ops
+                    .iter()
+                    .position(|op| op.starts_with("resize"))
+                    .unwrap_or_else(|| panic!("{position:?}: no resize on reopen: {:?}", h.ops));
+                assert_eq!(h.ops[at], resize, "{position:?}");
+                let sync = h
+                    .ops
+                    .iter()
+                    .position(|op| op == "sync_sizes wT:p99")
+                    .unwrap();
+                assert!(
+                    at < sync,
+                    "{position:?}: resize must precede the resync: {:?}",
+                    h.ops
+                );
+            });
+        }
     }
 
     #[test]

@@ -130,7 +130,7 @@ pub(crate) fn cwd_of(facts: &Value) -> Option<PathBuf> {
 /// Pure: the agents among `terminal.list`'s terminals. An agent is a terminal
 /// whose program reports a status (OSC 7501), as in the app's agents list;
 /// only terminals the app shows (labelled with a space and tab) count.
-pub(crate) fn agents_in(list: &Value) -> Vec<(AgentInfo, Value)> {
+pub(crate) fn agents_in(list: &Value) -> Vec<AgentInfo> {
     list.get("terminals")
         .and_then(Value::as_array)
         .map(Vec::as_slice)
@@ -139,14 +139,11 @@ pub(crate) fn agents_in(list: &Value) -> Vec<(AgentInfo, Value)> {
         .filter(|t| t.get("state").and_then(Value::as_str) == Some("live"))
         .filter(|t| t.get("status").is_some_and(Value::is_object))
         .filter_map(|t| {
-            Some((
-                AgentInfo {
-                    pane_id: t.get("address")?.as_str()?.to_owned(),
-                    tab_id: tab_of(t)?,
-                    focused: false,
-                },
-                t.clone(),
-            ))
+            Some(AgentInfo {
+                pane_id: t.get("address")?.as_str()?.to_owned(),
+                tab_id: tab_of(t)?,
+                focused: false,
+            })
         })
         .collect()
 }
@@ -178,7 +175,6 @@ impl Herdr for AppHost {
         let prefix = format!("{workspace}:");
         Ok(agents_in(&list_terminals()?)
             .into_iter()
-            .map(|(agent, _)| agent)
             .filter(|agent| agent.tab_id.starts_with(&prefix))
             .collect())
     }
@@ -213,9 +209,8 @@ mod tests {
             {"address": "t7", "state": "finished", "status": {"app": "pi", "state": "idle"},
              "labels": {"herdr.space": "spA", "herdr.tab": "tbB"}}
         ]});
-        let agents: Vec<AgentInfo> = agents_in(&list).into_iter().map(|(a, _)| a).collect();
         assert_eq!(
-            agents,
+            agents_in(&list),
             [AgentInfo {
                 pane_id: "t5".to_owned(),
                 tab_id: "spA:tbB".to_owned(),

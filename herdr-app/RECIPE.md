@@ -162,7 +162,9 @@ The tree's keys (LazyVim's Snacks explorer defaults; `?` lists them):
   selection, `al` lists them, `as` pastes them all into the agent's input,
   `aS` sends them (submitted once the person stops typing for ~3 s), `ai`
   inserts `path:line`. They go to the tab's agent (the space's only one, or
-  the tab's); otherwise nvim asks which.
+  the tab's); otherwise nvim asks which. The same keys work in your own
+  `nvim` in any app terminal, also in a space on a remote machine: with
+  herdr-nvim's Lua loaded (no binary there), they go through `hc`.
 - **No Neovim**: opening nvim shows the card instead. Install opens an
   "Install Neovim" tab that installs it, points herdr-nvim at it, and closes
   on Enter; `cmd-e` then works. `herdr-app do herdr-nvim.welcome` shows the
