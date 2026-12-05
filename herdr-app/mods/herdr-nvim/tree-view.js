@@ -77,9 +77,9 @@ export class Tree {
     });
   }
 
-  // Follow the focused tab. The root is the tab's folder (where the tab's
-  // nvim works, as a real path), or one the person chose with `.` / ⌫ for
-  // this tab; focusing another pane of the tab never moves it.
+  // Follow the focused tab. The root is the tab's folder (the one its nvim
+  // keeps, as a real path: RECIPE.md "The tab's folder"), or one the person
+  // chose with `.` / ⌫ for this tab.
   follow(cx) {
     const next = place(this.place);
     const moved = next.tab !== this.place?.tab || next.machine !== this.place?.machine || (!this.rootTab && next.cwd);
@@ -199,12 +199,14 @@ export class Tree {
       // (a batch naming the folder itself may be anything), and it redraws
       // only for a new file or a new FocusGained.
       let seen = await this.nvimState();
+      if (this.currentGen === gen && seen.folder) this.adopt(where.tab, seen.folder, cx);
       while (this.currentGen === gen) {
         const changed = await changesIn(dirname(watch));
         if (this.currentGen !== gen) return;
         // Its own file, or the temp file nvim renames over it.
         if (changed.length && !changed.some((p) => key(p).startsWith(key(watch)) || same(p, dirname(watch)))) continue;
         const now = await this.nvimState();
+        if (now.folder && now.folder !== seen.folder) this.adopt(where.tab, now.folder, cx);
         if (now.file && now.file !== seen.file) await this.reveal(now.file, cx);
         // nvim took the keyboard, maybe: draw the focus again (a file
         // outside the root reveals nothing, so this is its own check).
@@ -215,7 +217,8 @@ export class Tree {
   }
 
   // What the tab's nvim tells the tree, one JSON file (lua/herdr-nvim/app.lua
-  // `write_state`): {file, cwd, tree_key, leader, focus}; {} before it wrote.
+  // `write_state`): {file, folder, cwd, tree_key, leader, focus}; {} before
+  // it wrote.
   async nvimState() {
     // Only the shown tab's file: right after a switch the old one is no
     // answer for this tab.
@@ -223,7 +226,7 @@ export class Tree {
     const text = ours ? await readTextFile(this.watching).catch(() => null) : null;
     let state = {};
     try { state = (text && JSON.parse(text)) || {}; } catch {}
-    return { ...state, file: canonical(state.file), cwd: canonical(state.cwd) };
+    return { ...state, file: canonical(state.file), folder: canonical(state.folder) };
   }
 
   // What the tab's nvim wrote on its last FocusGained.
@@ -239,7 +242,7 @@ export class Tree {
     // Once the tree watches the tab's state file, it holds both (real paths,
     // app.lua `write_state`): no process. Before, herdr-nvim answers.
     const state = this.watching && this.watchingTab === this.place.tab ? await this.nvimState() : null;
-    const { file, tab_root } = state?.cwd ? { file: state.file ?? null, tab_root: state.cwd } : await current(this.place);
+    const { file, tab_root } = state?.folder ? { file: state.file ?? null, tab_root: state.folder } : await current(this.place);
     if (seq !== this.revealSeq) return;
     if (tab_root && !same(tab_root, this.tabRoot)) this.adopt(this.rootTab, tab_root, cx);
     if (file && inside(file, this.model.root ?? "")) await this.reveal(file, cx);
