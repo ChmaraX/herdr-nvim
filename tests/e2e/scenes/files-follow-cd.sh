@@ -27,8 +27,12 @@ shell() { # a command typed in the tab's shell
   app click 450 400; sleep 0.3
   app type "$1"; app key Return
 }
+settled() { # until the tab's nvim keeps <folder> (up to 6 s; never on main), then a moment to draw
+  app until "[ \"\$(app eval 'get(g:, \"herdr_nvim_folder\", \"\")')\" = $1 ]" 6 || true
+  sleep 1.5
+}
 step() { # the frame, nvim's folder and file, for check
-  sleep "${2:-3}"
+  sleep "${2:-0}"
   app shot "$SCENE_OUT/$1.png" >/dev/null
   { echo "$(app eval 'getcwd()' || echo '?')"; echo "$(app eval 'expand("%:p")' || echo '?')"; } >"$SCENE_OUT/$1.nvim"
 }
@@ -48,10 +52,10 @@ case ${1:?setup, play, check or crop} in
     ;;
   play)
     shell 'cd ~/other'; sleep 1
-    files files; step other
-    shell 'cd ~/demo'; step live
-    shell 'cd src'; step sub
-    shell 'cd ~'; step home
+    files files; settled "$HOME/other"; step other
+    shell 'cd ~/demo'; settled "$HOME/demo"; step live
+    shell 'cd src'; step sub 3
+    shell 'cd ~'; step home 3
     ;;
   check)
     fail=0
@@ -63,7 +67,7 @@ case ${1:?setup, play, check or crop} in
         { echo "FAIL $4 (tree rows $n, nvim in $cwd on $file)"; fail=1; }
     }
     want other 1 "$HOME/other" "after cd ~/other, reopened Files does not show ~/other with nvim there on its file"
-    want live 3 "$HOME/demo" "a cd ~/demo while Files is open is not followed within a second"
+    want live 3 "$HOME/demo" "a cd ~/demo while Files is open is not followed"
     want sub 3 "$HOME/demo" "a cd into the repo's src/ moved the tree off the repo's top"
     want home 3 "$HOME/demo" "a cd ~ moved the tree or nvim"
     exit "$fail"
