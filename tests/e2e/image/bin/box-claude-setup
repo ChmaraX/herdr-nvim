@@ -16,7 +16,10 @@ slug=$(printf %s "$cwd" | tr '/' '-')
 proj=$HOME/.claude/projects/$slug
 parent=$proj/$sid.jsonl
 subdir=$proj/$sid/subagents
-mkdir -p "$subdir" "$HOME/notes"
+mkdir -p "$subdir" "$HOME/notes" "$HOME/.claude/sessions"
+# Claude Code's record of this process's session (the app's cmd-o reads it).
+printf '{"pid":%s,"sessionId":"%s","cwd":"%s","startedAt":%s,"kind":"interactive"}' \
+  "$$" "$sid" "$cwd" "$(date +%s%3N)" > "$HOME/.claude/sessions/$$.json"
 printf '{"session_id":"%s","transcript_path":"%s","cwd":"%s","hook_event_name":"SessionStart","source":"startup"}' \
   "$sid" "$parent" "$cwd" | bash "$HOME/.claude/hooks/herdr-agent-state.sh" session
 now=$(date +%s)

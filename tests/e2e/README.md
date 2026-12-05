@@ -75,7 +75,7 @@ After you edit the worktree on the host, run `box reset <item>`, or just `box re
 A scene is the one check and the one proof of a change the user can see: the same `scene.sh` runs on `main` (it must fail, with a `FAIL` line naming the bug) and on the fix (it must pass), and its two clips are the before/after. The issue factory runs every item this way. One example a side:
 
 - tui: [`scenes/sidebar-zoomed-tab.sh`](scenes/sidebar-zoomed-tab.sh) (#88: the sidebar on a zoomed tab), and [`scenes/comment-empty-line.sh`](scenes/comment-empty-line.sh) (#58).
-- app: [`scenes/preview-font-size.sh`](scenes/preview-font-size.sh) (#74: the Markdown preview's text size), and [`scenes/comments-own-nvim-app.sh`](scenes/comments-own-nvim-app.sh) (#91: comments from your own nvim, submit, paste and ref).
+- app: [`scenes/preview-font-size.sh`](scenes/preview-font-size.sh) (#74: the Markdown preview's text size), and [`scenes/comments-own-nvim-app.sh`](scenes/comments-own-nvim-app.sh) (#91: comments from your own nvim, submit, paste and ref), and [`scenes/claude-session-by-pid.sh`](scenes/claude-session-by-pid.sh) (#97: two Claude agents in one folder, `cmd-o` lists each one's own files).
 
 ```sh
 $B scene issue-42 my-scene.sh --run before [--replace] [--allow-dirty]
@@ -141,7 +141,7 @@ These commands are on PATH inside the box. Call them from a tape (as the user's 
 
 - Link click: `box-click-link --pane w1:p1 --text 'https://example.com/index.html'` (or `--row ROW --col COL`, 0-indexed viewport cells). With `--text` it clicks the last visible match, skipping its own command line, and fails unless herdr reports exactly that URL. It calls herdr's `pane.link.activate` API and prints compact JSON for `{url, handled}`, the plugin handler/exit code if one ran, and the clicked cell. `handled:false` with `plugin_handler:null` means herdr will use its default browser path.
 - Agent input: `box-agent-input` prints the last prompt pi sent to the mock LLM from `/proof/logs/mock-llm.jsonl`.
-- Claude stand-in: opt in with `box exec <item> -- box-claude-setup`, then run `claude` in a herdr pane. The stand-in uses herdr's real Claude hook and writes a scripted Claude transcript: a parent session reads `src/greet.js`, delegates to a sub-agent, and the sub-agent writes `~/notes/plan.md` and edits `~/notes/todo.md`. `box-claude-state` dumps the detected Claude session, transcript paths, touched files and picker handoff candidates.
+- Claude stand-in: opt in with `box exec <item> -- box-claude-setup`, then run `claude` in a herdr pane. The stand-in uses herdr's real Claude hook and writes a scripted Claude transcript: a parent session reads `src/greet.js`, delegates to a sub-agent, and the sub-agent writes `~/notes/plan.md` and edits `~/notes/todo.md`. Like Claude Code, it records its session in `~/.claude/sessions/<pid>.json`. `box-claude-state` dumps the detected Claude session, transcript paths, touched files and picker handoff candidates.
 
 ## Running the tests
 
