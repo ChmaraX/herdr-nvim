@@ -45,6 +45,7 @@ import { appConfig, treeMode } from "./ops.js";
 import { pick } from "./pick.js";
 import { welcome } from "./card.js";
 import { wanted } from "./sync-rule.js";
+import { FolderFollow } from "./folder-follow.js";
 import { ended, filesButton, goToTree, hidePanel, nvimPanes, ownPanes, panelState, parkedNvim, previewPane, showFiles } from "./panel.js";
 
 // How long a preview that went may wait for nvim in its place.
@@ -62,6 +63,7 @@ const EXPECT_MS = 3000;
 export class Sync {
   constructor(cx) {
     this.tabs = new Map(); // tab id -> tabState
+    this.folder = new FolderFollow(); // the tab's folder follows its panes
     // nvim screens already running when this build loaded (an install, an
     // app restart): they may run an older herdr-nvim, so they are closed,
     // not parked, and the next Files makes a new one (`fresh`).
@@ -141,8 +143,11 @@ export class Sync {
   // (`wanted`), then make it so.
   look(cx) {
     this.focusTree();
+    const f = focused();
+    // Kept even while busy: the pane the tab's folder follows.
+    this.folder.saw(f);
     if (this.busy) return;
-    const p = panelState(layout()), f = focused();
+    const p = panelState(layout());
     // Nothing with a tab focused (an overlay such as cmd-e's, a dialog): no
     // decision, and the last look stays, so a change made meanwhile (cmd-e's
     // hide) is still read as one when the tab is back.
@@ -184,9 +189,10 @@ export class Sync {
     this.prev = cur;
     const hidByTreeKey = prev?.tab === cur.tab && prev.files && !cur.files && Date.now() - t.keepAt < EXPECT_MS;
     if (prev?.files && !cur.files) t.keepAt = 0;
+    const local = !spaces().find((s) => s.id === f.space)?.machine;
     const want = wanted(cur, prev, {
       native: shared("herdr-nvim.tree") !== "nvim",
-      local: !spaces().find((s) => s.id === f.space)?.machine,
+      local,
       kept: t.kept,
       hidByTreeKey,
     });
@@ -195,6 +201,7 @@ export class Sync {
     if (want.panel === "show") { this.panelTo(true, () => showFiles(p)); cur.files = true; }
     if (want.panel === "hide") { this.panelTo(false, () => hidePanel(p)); cur.files = false; }
     if (want.nvim) this.act(cur, p, cx);
+    this.folder.look(local && cur.files ? cur.at : null, cx);
   }
 
   // Shows (true) or hides the panel, and remembers that until the layout
@@ -216,6 +223,7 @@ export class Sync {
   forgetGoneTabs() {
     const known = new Set(spaces().flatMap((s) => s.tabs.map((t) => t.id)));
     for (const tab of this.tabs.keys()) if (!known.has(tab)) this.tabs.delete(tab);
+    this.folder.forget(known);
   }
 
   // `herdr-nvim.swap:<tab>:<file>` (the pane header's Preview, an image

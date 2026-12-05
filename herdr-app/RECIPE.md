@@ -88,9 +88,17 @@ and keeps the Neovim it downloaded (it says where).
   Looking at a tab never starts an nvim. If nvim's pane opens another way
   (the picker, another mod), the panel opens with it; if it closes (`:q`),
   the panel goes too. Switching the panel to Changes leaves nvim open.
-- **The tab's folder** is the git repo the tab's terminals work in (the
-  focused one's folder, else the first one's), else that folder itself. nvim
-  starts there and the tree is rooted there.
+- **The tab's folder** is the git repo of the pane you work in, an agent or
+  a shell (the one used last; with nvim, the tree or another mod focused, the
+  last one stays), else that pane's folder itself. nvim starts there and the
+  tree is rooted there. It follows while Files shows the tab: when Files
+  opens, on a switch to the tab, on a click into another pane, and on a `cd`
+  in that pane (within about a second). It doesn't move for `~` or `/`, or
+  for a folder in the same repo. nvim's screen never changes: its working
+  folder follows only while it is still the old tab's folder with no `:lcd`
+  or `:tcd`, so a folder you chose with `:cd` stays. nvim's own `:cd`,
+  `:lcd` or `autochdir` doesn't move the tree. Going back to a folder opens
+  the folders that were open there. Remote spaces have no tree.
 - **The tree** gets the keyboard from a click, from the pane keys moving
   right, or from `cmd-shift-e`, which also selects nvim's file. A file opened
   from it shows in the tab's nvim, which takes the keyboard. A row dragged
