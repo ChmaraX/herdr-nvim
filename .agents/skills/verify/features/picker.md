@@ -22,6 +22,7 @@ Press `prefix+o` from the agent pane or from any pane in the same tab, the sideb
 
 - Template: `smoke/agent.tape` with `smoke/agent.scenario.json`. pi edits `src/greet.js`, `Ctrl+B` `o` lists it, and `Enter` opens it in the sidebar. Wait for `/[1-9]\d* files/`, not the title: the count says "loading agent files…" for a moment after "open file" appears, and "nothing yet" means the agent's file is missing.
 - In a scenario, the `write` tool gives the `new` badge and `edit` gives `+N -M`. Put `delayMs` on the last turn to open the picker while pi is still working; the files touched so far are already listed.
+- What counts (TUI): `tests/e2e/scenes/picker-what-worked-tui.sh`: a failed edit is not listed, a codemode script's edit outside the repo is, your own change is under `git`.
 - Search: with the picker open, `Type "main"`. The counter switches to "N matches". `Ctrl+U` clears (from the end). Caret keys: `Left`, `Ctrl+W`, `Alt+Backspace`, `Ctrl+K`; assert the `› ` line in `$SCENE_SCREEN` (scene: `tests/e2e/scenes/picker-caret.sh`). For a large repo use `cd /work` instead of `~/demo`.
 - `Enter` with the sidebar closed opens it. `Ctrl+B` `o` from inside the sidebar, `Down`, `Enter` swaps the file in the open sidebar.
 - No agent: `Ctrl+B` `o` in a plain shell. Nothing appears; check `box exec <item> -- herdr plugin log list` for the reason.
