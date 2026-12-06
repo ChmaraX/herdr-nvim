@@ -1,5 +1,34 @@
 # Changelog
 
+## [1.4.0](https://github.com/ChmaraX/herdr-nvim/compare/v1.3.1...v1.4.0) (2026-12-06)
+
+
+### Features
+
+* **app:** drag a tree row onto a terminal to paste its path ([#84](https://github.com/ChmaraX/herdr-nvim/issues/84)) ([9bd8475](https://github.com/ChmaraX/herdr-nvim/commit/9bd8475dfdfd5256a756902b7a6371f9bfb2f316))
+* **app:** draw mermaid diagrams in the markdown preview ([#76](https://github.com/ChmaraX/herdr-nvim/issues/76)) ([06127e9](https://github.com/ChmaraX/herdr-nvim/commit/06127e9312382eb9cb806cb5a2b0e2ef6eb7b63c))
+* **app:** install and run herdr-nvim in the Herdr app on Windows ([#81](https://github.com/ChmaraX/herdr-nvim/issues/81)) ([2905408](https://github.com/ChmaraX/herdr-nvim/commit/2905408e1985db1a319b466ba9873f40e29f5e7a))
+* **box:** scene, typecheck and sync for the factory, AGENTS.md and the pull-request skill ([#92](https://github.com/ChmaraX/herdr-nvim/issues/92)) ([2c4c1d6](https://github.com/ChmaraX/herdr-nvim/commit/2c4c1d6202828d5a1146e27183f6cf5fba6eef92))
+* **comments:** send comments from every Herdr app nvim through hc ([#100](https://github.com/ChmaraX/herdr-nvim/issues/100)) ([be7653b](https://github.com/ChmaraX/herdr-nvim/commit/be7653b1e0216b854d0cdffcc849b30c17d00e81))
+* **picker:** list the files this agent and its sub-agents worked on ([#102](https://github.com/ChmaraX/herdr-nvim/issues/102)) ([ecdc3fc](https://github.com/ChmaraX/herdr-nvim/commit/ecdc3fc7d2a434f6ca084369369517fe99b0a667))
+* **picker:** move a text cursor in the query and delete by word ([#86](https://github.com/ChmaraX/herdr-nvim/issues/86)) ([ac09742](https://github.com/ChmaraX/herdr-nvim/commit/ac097429182ddfafd42aba92487aec12f2107838))
+* **sidebar:** reopen the sidebar at the size it was closed at ([#99](https://github.com/ChmaraX/herdr-nvim/issues/99)) ([c374028](https://github.com/ChmaraX/herdr-nvim/commit/c3740282427c8d5e00d807fd88d25bddf403a64c))
+
+
+### Bug Fixes
+
+* **app:** Files follows the pane you work in ([#89](https://github.com/ChmaraX/herdr-nvim/issues/89)) ([63d2dc0](https://github.com/ChmaraX/herdr-nvim/commit/63d2dc04f2f6f853c6137d56ac012a3da280e807))
+* **app:** show nvim's file outside the tree's root, jump on request ([#98](https://github.com/ChmaraX/herdr-nvim/issues/98)) ([2ccf73f](https://github.com/ChmaraX/herdr-nvim/commit/2ccf73fbb91dd7417dd3457648d57500097caf4b))
+* **app:** size the markdown preview from the app's font size ([#75](https://github.com/ChmaraX/herdr-nvim/issues/75)) ([50b87a6](https://github.com/ChmaraX/herdr-nvim/commit/50b87a6219c148fd102b239e02071d54b53c385b))
+* **daemon:** use 24-bit colors in the tab's nvim on truecolor terminals ([#94](https://github.com/ChmaraX/herdr-nvim/issues/94)) ([2b0618b](https://github.com/ChmaraX/herdr-nvim/commit/2b0618b83c72355f1ae55788b04aaeffe3abcd4a))
+* **sidebar:** open the sidebar correctly on a zoomed tab ([#93](https://github.com/ChmaraX/herdr-nvim/issues/93)) ([75aeda4](https://github.com/ChmaraX/herdr-nvim/commit/75aeda474347a202ae23c5bfb60a8008fcd40fac))
+* **windows:** install the plugin without Visual Studio 2022 ([#79](https://github.com/ChmaraX/herdr-nvim/issues/79)) ([1bc902b](https://github.com/ChmaraX/herdr-nvim/commit/1bc902b6e5f1d7e56fd1480f6ec44d4bfee5e96e))
+
+
+### Performance Improvements
+
+* **app:** open the cmd-o picker at once and gather files in the background ([#87](https://github.com/ChmaraX/herdr-nvim/issues/87)) ([93096e3](https://github.com/ChmaraX/herdr-nvim/commit/93096e396bf9e593c80e28575d9e4d5ba2268046))
+
 ## [1.3.1](https://github.com/ChmaraX/herdr-nvim/compare/v1.3.0...v1.3.1) (2026-11-06)
 
 
