@@ -26,14 +26,18 @@ use std::{
 use anyhow::{bail, Context, Result};
 
 use crate::{
-    candidates::{self, BuildInput, Candidate},
-    config, daemon, extract, gitscan,
+    agentfiles::{
+        self,
+        rows::{self, Candidate},
+    },
+    config, daemon,
+    extract::{self, ScrapedPath},
+    gitscan,
     herdr::{self, Herdr},
     host::{self, Opened, Pick},
     maneuver::Ctx,
     pathkey,
     picker::Handoff,
-    sessions,
 };
 
 const PLUGIN_ID: &str = "chmarax.herdr-nvim";
@@ -122,15 +126,19 @@ fn start_pick() -> Result<()> {
     };
 
     if crate::argv::args().any(|arg| arg == "--list") {
-        let gathered = gather(&mut *herdr, &target, config.picker.scan_lines)?;
-        println!(
-            "{}",
-            serde_json::json!({"agent": target, "session": gathered.session, "candidates": gathered.candidates})
-        );
+        let started = std::time::Instant::now();
+        gather(&mut *herdr, &target, &config.picker, &mut |g| {
+            println!(
+                "{}",
+                serde_json::json!({"agent": target, "log": g.log, "note": g.note,
+                    "partial": g.partial, "ms": started.elapsed().as_millis() as u64,
+                    "candidates": g.candidates.iter().filter(|c| c.listed()).collect::<Vec<_>>()})
+            );
+        })?;
         return Ok(());
     }
 
-    let cwd = herdr.pane_snapshot(&target)?.cwd;
+    let cwd = herdr.pane_snapshot(&target)?.agent.cwd;
     let handoff = Handoff {
         candidates: Vec::new(),
         chosen: None,
@@ -145,117 +153,125 @@ fn start_pick() -> Result<()> {
     host.show_pick(Pick::Ready { handoff, cwd })
 }
 
-/// What [`gather`] found for an agent pane.
+/// What [`gather`] has found so far for an agent pane.
 pub(crate) struct Gathered {
     pub candidates: Vec<Candidate>,
-    /// The agent's session (its log path or id), when herdr knows it.
-    pub session: Option<String>,
+    /// The agent's own log, when it was found.
+    pub log: Option<PathBuf>,
+    /// How the log was found, when that is a guess or why it wasn't.
+    pub note: Option<String>,
+    /// More is coming (git still runs).
+    pub partial: bool,
 }
 
-/// Read the `agent` pane and gather candidates from the three read-only
-/// layers (session mining, git worktree status, scrape). The slow part of a
+/// Gather the `agent` pane's files: its logs and its sub-agents' at once,
+/// then with what git says (`send` gets both). Never fails past the pane
+/// itself: a log or git that can't be read lists nothing. The slow part of a
 /// pick: the picker runs it in the background (`picker_cmd`).
-pub(crate) fn gather(herdr: &mut dyn Herdr, agent: &str, scan_lines: u32) -> Result<Gathered> {
-    let snapshot = herdr.pane_snapshot(agent)?;
-    let lines = effective_scan_lines(scan_lines, snapshot.scroll);
-    let text = herdr.read_pane(agent, lines)?;
-    let candidates = gather_candidates(
-        snapshot.agent_session.as_ref(),
-        &text,
-        &snapshot.cwd,
-        &|path| path.is_file(),
-    );
-    Ok(Gathered {
+pub(crate) fn gather(
+    herdr: &mut dyn Herdr,
+    pane: &str,
+    picker: &config::Picker,
+    send: &mut dyn FnMut(Gathered),
+) -> Result<()> {
+    let snapshot = herdr.pane_snapshot(pane)?;
+    let agent = snapshot.agent;
+    let cwd = agent.cwd.clone();
+    let git = std::thread::spawn({
+        let cwd = cwd.clone();
+        move || git_facts(&cwd)
+    });
+    let mined = agentfiles::mine(&agent, &agentfiles::Env::from_os());
+    let screen = if mined.has_log {
+        Vec::new()
+    } else {
+        let lines = effective_scan_lines(picker.scan_lines, snapshot.scroll);
+        let text = herdr.read_pane(pane, lines).unwrap_or_default();
+        screen_paths(&text, &cwd)
+    };
+    let list = |git: Option<&rows::Git>| {
+        rows::rows(rows::Input {
+            touches: &mined.touches,
+            has_log: mined.has_log,
+            screen: &screen,
+            git,
+            exists: &|path| Path::new(path).is_file(),
+            mtime: &mtime,
+        })
+    };
+    let gathered = |candidates, partial| Gathered {
         candidates,
-        session: snapshot.agent_session.map(|s| s.value),
+        log: mined.log.clone(),
+        note: mined.note.clone(),
+        partial,
+    };
+    send(gathered(list(None), true));
+    let mut git = git.join().ok().flatten();
+    if let Some(git) = &mut git {
+        // An edit git shows no change for may have been committed since.
+        if let Some(since) = mined.touches.iter().filter_map(|t| t.at).min() {
+            git.committed = gitscan::committed_since(&git.toplevel, since).unwrap_or_default();
+        }
+    }
+    let mut candidates = list(git.as_ref());
+    if let Some(git) = &git {
+        open_at_first_change(&mut candidates, picker.max_files as usize, &git.toplevel);
+    }
+    send(gathered(candidates, false));
+    Ok(())
+}
+
+/// What git says about the repo `cwd` is in; `None` outside one. Paths are
+/// `<toplevel>/<path>`, the toplevel canonical so they match the logs'.
+fn git_facts(cwd: &Path) -> Option<rows::Git> {
+    let toplevel = pathkey::canonical(&gitscan::toplevel(cwd)?);
+    Some(rows::Git {
+        changed: gitscan::dirty_paths(&toplevel).unwrap_or_default(),
+        stats: gitscan::diff_numstat_by_path(&toplevel).unwrap_or_default(),
+        files: gitscan::list_repo_files(&toplevel).unwrap_or_default(),
+        committed: HashSet::new(),
+        toplevel,
     })
 }
 
-/// Gather candidates from all three layers given the pane's already-fetched
-/// `agent_session` (see `Herdr::pane_snapshot`, which folds the `pane get`
-/// call this used to make itself into the one `start_pick` already made for
-/// the cwd). Never fails: any session-file read error, JSON parse failure,
-/// or git command failure degrades to the remaining layers (brief) -- this
-/// function's return type is `Vec<Candidate>`, not `Result`, on purpose.
-pub(crate) fn gather_candidates(
-    agent_session: Option<&herdr::AgentSession>,
-    scrape_text: &str,
-    cwd: &Path,
-    exists: &dyn Fn(&Path) -> bool,
-) -> Vec<Candidate> {
-    let exists_str = |p: &str| {
-        let path = Path::new(p);
-        if path.is_absolute() {
-            exists(path)
-        } else {
-            exists(&cwd.join(path))
+/// Changed rows open at their first changed line: one `git diff -U0` for the
+/// `shown` rows the list shows (a repo can have thousands of changes).
+fn open_at_first_change(candidates: &mut [Candidate], shown: usize, toplevel: &Path) {
+    let changed: Vec<&str> = candidates
+        .iter()
+        .filter(|c| c.listed())
+        .take(shown)
+        .filter(|c| c.line.is_none() && c.diff_stat.is_some())
+        .map(|c| c.path.as_str())
+        .collect();
+    if changed.is_empty() {
+        return;
+    }
+    let lines = gitscan::first_changed_lines(toplevel, &changed).unwrap_or_default();
+    for candidate in candidates {
+        if candidate.line.is_none() {
+            candidate.line = lines.get(&candidate.path).copied();
         }
-    };
+    }
+}
 
-    let session_text = agent_session.and_then(|s| sessions::load_session_text(s, cwd));
-    let agent_name = agent_session.map(|s| s.agent.as_str()).unwrap_or("");
-    // No session text mines nothing, like an agent without a parser.
-    let mined =
-        sessions::mine_session(agent_name, session_text.as_deref().unwrap_or(""), &|path| {
-            pathkey::resolve(path, cwd)
-        });
+fn mtime(path: &str) -> Option<u64> {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+}
 
-    // git paths are `<toplevel>/<path>`; canonical so they match the mined
-    // and scraped paths below.
-    let toplevel = gitscan::toplevel(cwd).map(|top| pathkey::canonical(&top));
-    let git_dirty = toplevel
-        .as_deref()
-        .and_then(|top| gitscan::dirty_paths(top).ok())
-        .unwrap_or_default();
-    let git_committed = match (&toplevel, mined.first_op_unix) {
-        (Some(top), Some(since)) => gitscan::committed_since(top, since).unwrap_or_default(),
-        _ => HashSet::new(),
-    };
-    let in_git_worktree = |path: &str| {
-        toplevel
-            .as_deref()
-            .map(|top| Path::new(path).starts_with(top))
-            .unwrap_or(false)
-    };
-    let git_mtime_unix = |path: &str| {
-        std::fs::metadata(path)
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-    };
-    // One bulk `git diff HEAD --numstat` for the whole worktree, not one
-    // `git diff`/`git diff --cached` pair per dirty file.
-    let diff_stats = toplevel
-        .as_deref()
-        .and_then(|top| gitscan::diff_numstat_by_path(top).ok())
-        .unwrap_or_default();
-    // Whole-worktree file list, used only to widen search once the user types
-    // (the default view stays session-only). Empty for non-git cwds.
-    let repo_files = toplevel
-        .as_deref()
-        .and_then(|top| gitscan::list_repo_files(top).ok())
-        .unwrap_or_default();
-
-    let mut scraped = extract::extract(scrape_text, cwd, exists);
+/// The files named on the agent's screen, canonical so they match git's.
+fn screen_paths(text: &str, cwd: &Path) -> Vec<ScrapedPath> {
+    let mut scraped = extract::extract(text, cwd, &|path| path.is_file());
     for mention in &mut scraped {
-        // Already absolute; canonical so it matches the git and mined paths.
         mention.path = pathkey::canonical(Path::new(&mention.path))
             .to_string_lossy()
             .into_owned();
     }
-
-    candidates::build_candidates(BuildInput {
-        mined_touches: &mined.touches,
-        git_dirty: &git_dirty,
-        git_committed_in_session: &git_committed,
-        in_git_worktree: &in_git_worktree,
-        git_mtime_unix: &git_mtime_unix,
-        diff_stats: &diff_stats,
-        scraped_mentioned: &scraped,
-        repo_files: &repo_files,
-        exists: &exists_str,
-    })
+    scraped
 }
 
 /// Phase 2: act on the user's selection from the handoff file, then delete
@@ -612,14 +628,6 @@ mod tests {
         assert!(finish_handoff_path(args).is_none());
     }
 
-    #[test]
-    fn gather_candidates_falls_back_to_scrape_when_no_agent_session() {
-        let text = "see /tmp/does-not-exist-ever.rs";
-        let cwd = std::path::Path::new("/tmp");
-        let out = gather_candidates(None, text, cwd, &|_| false);
-        assert!(out.is_empty());
-    }
-
     /// A throwaway git repo with `src/greet.js` (edited, uncommitted) and
     /// `src/notes.md` (clean). Deleted on drop.
     struct Repo {
@@ -673,15 +681,16 @@ mod tests {
             self.path.join(native).to_string_lossy().into_owned()
         }
 
-        /// A pi session file whose assistant turns call `(tool, path)` in order.
-        fn pi_session(&self, cwd: &Path, calls: &[(&str, &str)]) -> crate::herdr::AgentSession {
+        /// A pi agent in `cwd` whose session's assistant turns call `(tool,
+        /// path)` in order, each with a result that worked.
+        fn pi_agent(&self, cwd: &Path, calls: &[(&str, &str)]) -> agentfiles::Agent {
             let header = serde_json::json!({
                 "type": "session", "version": 3, "id": "s",
                 "timestamp": "2026-07-22T11:07:49.944Z", "cwd": cwd,
             });
             let mut text = format!("{header}\n");
             for (i, (tool, path)) in calls.iter().enumerate() {
-                let record = serde_json::json!({
+                let call = serde_json::json!({
                     "type": "message", "id": format!("m{i}"), "parentId": null,
                     "timestamp": format!("2026-07-22T11:08:0{i}.000Z"),
                     "message": {"role": "assistant", "content": [{
@@ -689,14 +698,20 @@ mod tests {
                         "arguments": {"path": path},
                     }]},
                 });
-                text.push_str(&format!("{record}\n"));
+                let result = serde_json::json!({
+                    "type": "message", "id": format!("r{i}"),
+                    "message": {"role": "toolResult", "toolCallId": format!("t{i}"),
+                        "toolName": tool, "content": [], "isError": false},
+                });
+                text.push_str(&format!("{call}\n{result}\n"));
             }
             let file = self.root.join("session.jsonl");
             std::fs::write(&file, text).unwrap();
-            crate::herdr::AgentSession {
-                agent: "pi".into(),
-                kind: "path".into(),
-                value: file.to_string_lossy().into_owned(),
+            agentfiles::Agent {
+                app: Some("pi".into()),
+                cwd: cwd.to_path_buf(),
+                reported: Some(agentfiles::Reported::Path(file)),
+                ..agentfiles::Agent::default()
             }
         }
     }
@@ -707,16 +722,32 @@ mod tests {
         }
     }
 
-    /// The picker's default view: (path, is_edit, diff_stat, line) per row.
-    fn session_rows(
-        session: Option<&crate::herdr::AgentSession>,
-        scrape: &str,
-        cwd: &Path,
-    ) -> Vec<(String, bool, Option<(u32, u32)>, Option<u32>)> {
-        gather_candidates(session, scrape, cwd, &|path| path.exists())
+    /// The picker's default view once git has answered: (path, kind,
+    /// diff_stat, line) per row. `agent` is the pane's facts, `screen` its
+    /// text.
+    fn listed(
+        agent: agentfiles::Agent,
+        screen: &str,
+    ) -> Vec<(String, rows::Kind, Option<(u32, u32)>, Option<u32>)> {
+        let mut h = MockHerdr {
+            pane_snapshot_results: VecDeque::from([Ok(crate::herdr::PaneSnapshot {
+                agent,
+                scroll: None,
+            })]),
+            read_pane_results: VecDeque::from([Ok(screen.to_owned())]),
+            ..MockHerdr::default()
+        };
+        let mut last = None;
+        gather(&mut h, "w1:p1", &config::Picker::default(), &mut |g| {
+            last = Some(g)
+        })
+        .unwrap();
+        let last = last.unwrap();
+        assert!(!last.partial);
+        last.candidates
             .into_iter()
-            .filter(|c| c.session)
-            .map(|c| (c.path, c.is_edit, c.diff_stat, c.line))
+            .filter(|c| c.listed())
+            .map(|c| (c.path, c.kind, c.diff_stat, c.line))
             .collect()
     }
 
@@ -725,7 +756,7 @@ mod tests {
     /// model wrote, which pi itself resolves against its cwd after dropping a
     /// leading `@`.
     #[test]
-    fn gather_candidates_lists_an_agent_edited_file_once() {
+    fn gather_lists_an_agent_edited_file_once() {
         let repo = Repo::new("spellings");
         let greet = repo.file("src/greet.js");
         let src = repo.path.join("src");
@@ -741,10 +772,9 @@ mod tests {
             ),
         ];
         for (name, cwd, calls) in cases {
-            let session = repo.pi_session(cwd, &calls);
             assert_eq!(
-                session_rows(Some(&session), "", cwd),
-                vec![(greet.clone(), true, Some((1, 0)), None)],
+                listed(repo.pi_agent(cwd, &calls), ""),
+                vec![(greet.clone(), rows::Kind::Edited, Some((1, 0)), Some(2))],
                 "{name}"
             );
         }
@@ -752,13 +782,13 @@ mod tests {
 
     /// A file the agent only read (clean in git) is listed under its real path.
     #[test]
-    fn gather_candidates_keeps_a_read_only_touch_whatever_its_spelling() {
+    fn gather_keeps_a_read_only_touch_whatever_its_spelling() {
         let repo = Repo::new("read-only");
-        let session = repo.pi_session(&repo.path, &[("read", "@src/notes.md")]);
-        let rows = session_rows(Some(&session), "", &repo.path);
+        let rows = listed(repo.pi_agent(&repo.path, &[("read", "@src/notes.md")]), "");
         assert!(
             rows.iter()
-                .any(|(path, ..)| *path == repo.file("src/notes.md")),
+                .any(|(path, kind, ..)| *path == repo.file("src/notes.md")
+                    && *kind == rows::Kind::Read),
             "{rows:?}"
         );
     }
@@ -767,25 +797,60 @@ mod tests {
     /// same files git reports under the real toplevel.
     #[cfg(unix)]
     #[test]
-    fn gather_candidates_dedupes_paths_under_a_symlinked_cwd() {
+    fn gather_dedupes_paths_under_a_symlinked_cwd() {
         let repo = Repo::new("symlink");
         let link = repo.root.join("link");
         std::os::unix::fs::symlink(&repo.path, &link).unwrap();
-        let session = repo.pi_session(&link, &[("edit", "src/greet.js")]);
         assert_eq!(
-            session_rows(Some(&session), "", &link),
-            vec![(repo.file("src/greet.js"), true, Some((1, 0)), None)]
+            listed(repo.pi_agent(&link, &[("edit", "src/greet.js")]), ""),
+            vec![(
+                repo.file("src/greet.js"),
+                rows::Kind::Edited,
+                Some((1, 0)),
+                Some(2)
+            )]
         );
     }
 
-    /// Without an agent session (a plain shell pane) the scraped mention and
-    /// git's dirty entry are the same file: one row, keeping the line number.
+    /// Without a log (an agent with no reader) the screen's mention and
+    /// git's change are the same file: one row, at the line on screen.
     #[test]
-    fn gather_candidates_merges_a_scraped_mention_into_the_git_row() {
+    fn gather_merges_a_screen_mention_into_the_git_row() {
         let repo = Repo::new("scrape");
+        let agent = agentfiles::Agent {
+            app: Some("opencode".into()),
+            cwd: repo.path.clone(),
+            ..agentfiles::Agent::default()
+        };
         assert_eq!(
-            session_rows(None, "changed src/greet.js:2 just now", &repo.path),
-            vec![(repo.file("src/greet.js"), true, Some((1, 0)), Some(2))]
+            listed(agent, "changed src/greet.js:1 just now"),
+            vec![(
+                repo.file("src/greet.js"),
+                rows::Kind::Git,
+                Some((1, 0)),
+                Some(1)
+            )]
+        );
+    }
+
+    /// An agent's log is read even when its screen names other files: they
+    /// are not its files.
+    #[test]
+    fn gather_reads_no_screen_for_an_agent_with_a_log() {
+        let repo = Repo::new("log-not-screen");
+        let agent = repo.pi_agent(&repo.path, &[("read", "src/notes.md")]);
+        let rows = listed(agent, "see src/greet.js:1");
+        assert_eq!(
+            rows,
+            vec![
+                (repo.file("src/notes.md"), rows::Kind::Read, None, None),
+                (
+                    repo.file("src/greet.js"),
+                    rows::Kind::Git,
+                    Some((1, 0)),
+                    Some(2)
+                ),
+            ]
         );
     }
 }

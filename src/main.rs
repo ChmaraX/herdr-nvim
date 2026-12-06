@@ -1,7 +1,7 @@
+mod agentfiles;
 mod app;
 mod argv;
 mod bridge;
-mod candidates;
 mod config;
 mod daemon;
 mod doctor;
@@ -21,7 +21,6 @@ mod osfs;
 mod path;
 mod pathkey;
 mod picker;
-mod sessions;
 mod state;
 mod stdio_inherit;
 #[cfg(test)]

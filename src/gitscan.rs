@@ -1,5 +1,4 @@
-//! Read-only git helpers shared by the picker's session-mining pipeline
-//! (`candidates.rs`) and `open-link`'s path resolution (`openlink.rs`).
+//! Read-only git helpers shared by the picker (`bridge::gather`) and `open-link`'s path resolution (`openlink.rs`).
 //! Every function here only ever shells out to `git status`/`git log`/
 //! `git rev-parse` — never a mutating git command.
 
@@ -152,22 +151,6 @@ pub(crate) fn parse_log_name_only(output: &str, toplevel: &Path) -> HashSet<Stri
         .collect()
 }
 
-/// The net-change demotion rule (brief, "Net-change demotion"): should a
-/// session-edited path stay in EDITED?
-/// - Not in any git worktree at all -> always keep (unverifiable).
-/// - In a worktree: keep iff currently dirty OR committed during the
-///   session; otherwise it was rolled back -> demote to MENTIONED.
-pub(crate) fn should_keep_edited(
-    in_git_worktree: bool,
-    dirty: bool,
-    committed_in_session: bool,
-) -> bool {
-    if !in_git_worktree {
-        return true;
-    }
-    dirty || committed_in_session
-}
-
 /// Combined (added, removed) line counts for every path with a diff versus
 /// `HEAD` in `toplevel`, keyed by absolute path -- one `git diff HEAD
 /// --numstat` invocation covers both staged and unstaged changes across the
@@ -195,6 +178,48 @@ pub(crate) fn diff_numstat_by_path(toplevel: &Path) -> Result<HashMap<String, (u
         &String::from_utf8_lossy(&output.stdout),
         toplevel,
     ))
+}
+
+/// The first line each of `paths` changes at against `HEAD` (`git diff
+/// -U0`), so a changed file opens where its change is. Only the paths given:
+/// a whole-repo diff can be slow.
+pub(crate) fn first_changed_lines(toplevel: &Path, paths: &[&str]) -> Result<HashMap<String, u32>> {
+    let output = Command::new("git")
+        .arg("--no-optional-locks")
+        .arg("-C")
+        .arg(toplevel)
+        .args(["diff", "HEAD", "-U0", "--no-color", "--no-ext-diff", "--"])
+        .args(paths)
+        .output()
+        .context("failed to run git diff -U0")?;
+    Ok(parse_first_changed_lines(
+        &String::from_utf8_lossy(&output.stdout),
+        toplevel,
+    ))
+}
+
+/// Pure: the first hunk's new-side start for each file of a `git diff -U0`
+/// (`+++ b/<path>` then `@@ -a,b +c,d @@`). A deleted-lines-only hunk starts
+/// after line `c`, which is where the change is.
+pub(crate) fn parse_first_changed_lines(output: &str, toplevel: &Path) -> HashMap<String, u32> {
+    let mut lines = HashMap::new();
+    let mut file: Option<String> = None;
+    for line in output.lines() {
+        if let Some(path) = line.strip_prefix("+++ b/") {
+            file = Some(absolute_git_path(toplevel, path));
+        } else if line.starts_with("+++ ") {
+            file = None;
+        } else if let (Some(path), Some(hunk)) = (&file, line.strip_prefix("@@ ")) {
+            let start = hunk
+                .split_whitespace()
+                .find_map(|part| part.strip_prefix('+'))
+                .and_then(|new| new.split(',').next()?.parse::<u32>().ok());
+            if let Some(start) = start {
+                lines.entry(path.clone()).or_insert(start.max(1));
+            }
+        }
+    }
+    lines
 }
 
 /// Pure: parses `git diff HEAD --numstat` stdout into a map of absolute
@@ -302,26 +327,6 @@ src/c.rs
     }
 
     #[test]
-    fn dirty_file_is_kept() {
-        assert!(should_keep_edited(true, true, false));
-    }
-
-    #[test]
-    fn committed_in_session_is_kept() {
-        assert!(should_keep_edited(true, false, true));
-    }
-
-    #[test]
-    fn clean_and_not_committed_is_demoted() {
-        assert!(!should_keep_edited(true, false, false));
-    }
-
-    #[test]
-    fn non_git_path_always_kept() {
-        assert!(should_keep_edited(false, false, false));
-    }
-
-    #[test]
     fn diff_numstat_map_keys_by_absolute_path_and_handles_binary() {
         let output = "3\t1\tsrc/a.rs\n0\t5\tsrc/b.rs\n-\t-\tassets/image.png\n";
         let map = parse_diff_numstat_map(output, Path::new("/repo"));
@@ -329,6 +334,18 @@ src/c.rs
         assert_eq!(map.get(&rooted("/repo/src/a.rs")), Some(&(3, 1)));
         assert_eq!(map.get(&rooted("/repo/src/b.rs")), Some(&(0, 5)));
         assert_eq!(map.get(&rooted("/repo/assets/image.png")), Some(&(0, 0)));
+    }
+
+    #[test]
+    fn the_first_hunk_of_each_file_is_where_it_opens() {
+        let diff = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n\
+                    @@ -12,0 +13,2 @@ fn x()\n+a\n+b\n@@ -40 +42 @@\n-c\n+d\n\
+                    diff --git a/gone.rs b/gone.rs\n--- a/gone.rs\n+++ /dev/null\n@@ -1,3 +0,0 @@\n\
+                    diff --git a/top.rs b/top.rs\n--- a/top.rs\n+++ b/top.rs\n@@ -1 +0,0 @@\n-x\n";
+        let lines = parse_first_changed_lines(diff, Path::new("/repo"));
+        assert_eq!(lines.get(&rooted("/repo/src/a.rs")), Some(&13));
+        assert_eq!(lines.get(&rooted("/repo/top.rs")), Some(&1));
+        assert_eq!(lines.len(), 2);
     }
 
     #[test]

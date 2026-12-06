@@ -23,9 +23,9 @@ https://github.com/user-attachments/assets/328ab066-29f3-4c39-84c4-30b98449e55e
   left half, and nvim takes the right. Toggle it off, and herdr restores the
   original layout. Each tab keeps its own persistent nvim, so buffers, cursor,
   and pending annotations survive the toggle.
-- **Fuzzy file picker.** It opens on the files your agent touched recently
-  (newest first, with diff stats). Type to fuzzy-search the whole repo. `⏎`
-  opens the file in the sidebar at the right line.
+- **Fuzzy file picker.** It opens on the files your agent and its
+  sub-agents worked on (edited first, with diff stats). Type to fuzzy-search
+  the whole repo. `⏎` opens the file in the sidebar at the right line.
 - **Code annotations you send to the agent.** Comment lines or a selection
   like a code review. Then send them all to any agent in the workspace (pi,
   claude, codex), with file:line and git context.
@@ -108,15 +108,27 @@ Prefer nvim's own explorer (Snacks, neo-tree, nvim-tree)? Set
 
 ## The file picker
 
-`cmd-o` opens on the files the tab's agent touched this session, newest
-first. It reads them from the agent's session log (pi or Claude Code), adds
-uncommitted git changes, and with no log falls back to the paths on the
-agent's screen. The cursor starts on the newest file, so `⏎` opens it with
-no typing.
+`cmd-o` opens on the files the focused agent and its sub-agents worked on.
+From nvim or the tree it takes the tab's agent you focused last. The files
+come from the agent's own log, found by the record the agent keeps for
+itself, never by guessing from the folder:
 
-Each row shows the path, a `new` badge for files created this session,
-`+N -M` diff stats and how long ago it was touched. Typing fuzzy-matches the
-whole repo (what `git ls-files` reports, `.gitignore` honored), served by
+- pi: the session pi reports to its terminal (herdr-core 0.1.23 or later).
+- Claude Code: `~/.claude/sessions/<pid>.json`, checked against the
+  process's start; sub-agents from `<session>/subagents/`.
+- Codex: the one session started in the agent's folder since it started,
+  if exactly one was (the count line says it guessed). Two Codex agents
+  started in one folder: git only.
+- Agents it started with `hc run`: their own logs.
+- Others: the paths on the agent's screen.
+
+Rows, at most `max_files` (20): files the agent created (`new`), edited
+(git's `+N -M`, opening at the first changed line), edited but changed back
+(dimmed), and read; then, under `git`, changes no agent's log names (yours
+in nvim, a formatter, a shell command). A sub-agent's rows say `↳name`. Only
+calls that worked count: a failed edit is not listed. The agent's rows show
+before git answers. Typing fuzzy-matches the whole repo (what `git
+ls-files` reports, `.gitignore` honored), served by
 [fff-search](https://crates.io/crates/fff-search).
 
 ## Preview
