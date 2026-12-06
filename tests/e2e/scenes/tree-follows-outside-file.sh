@@ -46,10 +46,13 @@ showing() { # until nvim's buffer is <tail> (by its name's end), then a moment t
   app until "[ \"\$(app eval 'expand(\"%:p\")' | tail -c ${#1})\" = '$1' ]" 10 || true
   sleep 2
 }
-drawn() { # until the tree shows rows again (a new root lists "Loading files…" first), at most 10 s
-  local i png=/tmp/drawn.png
+tree_rows() { app shot /tmp/rows.png >/dev/null && rows /tmp/rows.png; }
+redrawn() { # until the tree shows rows other than <n> (the old root's): the new root,
+  # past its "Loading files…"; at most 10 s, check judges what shows
+  local i n
   for i in $(seq 20); do
-    app shot "$png" >/dev/null && [ "$(rows "$png")" -gt 0 ] && return 0
+    n=$(tree_rows || echo 0)
+    [ "$n" -gt 0 ] && [ "$n" != "$1" ] && return 0
     sleep 0.5
   done
 }
@@ -80,9 +83,10 @@ case ${1:?setup, play, check or crop} in
     app click 700 400; sleep 0.3
     app key e Super_L Shift_L; sleep 2.5; step keyed         # cmd-shift-e
     app key Escape; sleep 0.5
+    before=$(tree_rows || echo 0)
     shell 'cd ~/third'
     app until "[ \"\$(app eval 'get(g:, \"herdr_nvim_folder\", \"\")')\" = $HOME/third ]" 8 || true
-    drawn; sleep 0.5; step cd
+    redrawn "$before"; sleep 0.5; step cd
     nvim_cmd ':help'; sleep 2; step help
     nvim_cmd ':only'; nvim_cmd ':e ~/third/notes.md'; showing third/notes.md; step home
     ;;
