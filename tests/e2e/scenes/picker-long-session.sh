@@ -118,7 +118,8 @@ PY
     # pick-file --list prints the agent's rows as soon as it has them (then
     # again with git's): timed to its first line, as the app's mod runs it.
     bin=$(ls -d /home/box/app/data/herdr-nvim/app/*/bin/herdr-nvim | head -1)
-    python3 - "$bin" "$space" "$tab" "$term" "$LIMIT_MS" <<'PY' | tee "$SCENE_OUT/timing.txt"
+    status=0
+    python3 - "$bin" "$space" "$tab" "$term" "$LIMIT_MS" <<'PY' >"$SCENE_OUT/timing.txt" || status=$?
 import json, os, subprocess, sys, time
 binary, space, tab, term, limit = sys.argv[1:]
 env = {"HOME": os.environ["HOME"], "PATH": os.environ["PATH"], "HERDR_NVIM_HOST": "app",
@@ -139,7 +140,7 @@ listed = listed[:401]
 print("lists src/last.js (after the last compaction) and src/gen/f0.js (only before it):", ok)
 sys.exit(0 if ok and ms <= int(limit) else 1)
 PY
-    status=${PIPESTATUS[0]}
+    cat "$SCENE_OUT/timing.txt"
     picker=$(picker_term) && app screen "$picker" | sed -n '1,6p'
     [ "$status" = 0 ] || { echo "FAIL $(head -1 "$SCENE_OUT/timing.txt"), or the session's first or last files are missing"; exit 1; }
     echo "ok: $(head -1 "$SCENE_OUT/timing.txt")"
