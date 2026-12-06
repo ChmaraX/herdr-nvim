@@ -190,7 +190,9 @@ fn log(name: &str, args: &[String], exit: Option<i32>) {
         "HERDR_APP_HOME": env::var_os("HERDR_APP_HOME").map(|h| h.to_string_lossy().into_owned()),
         "exit": exit,
     });
+    // One write per line: stubs run at once (two installs at once) append to
+    // the same log, and a line written in pieces interleaves with another's.
     if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(file, "{line}");
+        let _ = file.write_all(format!("{line}\n").as_bytes());
     }
 }
