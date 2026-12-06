@@ -71,8 +71,11 @@ export class Tree {
           // already move it (watchCurrent), and cmd-shift-e / <leader>E reveal
           // on purpose (shared "herdr-nvim.reveal"). Only the first arrival,
           // before the tree knows nvim's file, picks it (else the first row).
-          const keep = this.overlayOpen || this.pressing || this.current != null;
+          // With nvim's file outside the root no row is selected: the
+          // keyboard lands on the first.
+          const keep = this.overlayOpen || this.pressing || this.nvimFile !== undefined;
           this.overlayOpen = this.pressing = false;
+          if (this.selected < 0) this.selected = 0;
           this.handover.arrive(cx);
           cx.notify();
           this.readTreeKey();
