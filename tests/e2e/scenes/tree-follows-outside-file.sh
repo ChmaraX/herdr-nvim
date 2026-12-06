@@ -23,8 +23,8 @@ blue() { # blue <png> <w>x<h>+<x>+<y>: 1 when the box holds accent-blue ink (lin
 }
 hint() { blue "$1" 18x16+982+96; }            # the row under the header: `↗ <file>  in <root>`
 crumb() { blue "$1" 150x18+1060+62; }         # `↩ demo` (the root is not the tab's folder)
-selected() { # 1 when a tree row has the selection's background
-  convert "$1" -crop 4x300+983+96 +repage -fx 'abs(r-0.149)<0.02?1:0' -format '%[fx:mean>0.05?1:0]' info:
+selected() { # 1 when a tree row has the selection's background (hover's grey or, with the keyboard, a lighter one)
+  convert "$1" -crop 4x300+983+96 +repage -fx '(r>0.13 && r<0.19)?1:0' -format '%[fx:mean>0.05?1:0]' info:
 }
 rows() { # the tree's rows with text (28 px apart, below the hint row when it shows)
   local n=0 y top=$((102 + 24 * $(hint "$1")))
