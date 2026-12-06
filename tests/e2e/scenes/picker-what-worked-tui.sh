@@ -43,7 +43,15 @@ Sleep 2s
 TAPE
     ;;
   check)
-    screen=$(cat "$SCENE_SCREEN")
+    # The popup only: the columns from its frame's left edge (pi's own
+    # transcript beside it names the files too).
+    screen=$(python3 - "$SCENE_SCREEN" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().splitlines()
+col = next((l.index("┌open file") for l in lines if "┌open file" in l), 0)
+print("\n".join(l[col:] for l in lines))
+PY
+)
     printf '%s\n' "$screen" | grep -E 'files|greet|notes|plans' | head -12
     row() { printf '%s\n' "$screen" | grep "$1" || true; }
     fail=
