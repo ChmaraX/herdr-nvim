@@ -1,8 +1,9 @@
-// Two jobs the tree (tree-view.js) hands off: which root each tab shows
-// (TabRoots), and making sure it holds the keyboard after the app hands it
-// over (KeyboardHandover).
+// What the tree (tree-view.js) hands off: which root each tab shows
+// (TabRoots), making sure it holds the keyboard after the app hands it over
+// (KeyboardHandover), and where a jump to nvim's file goes (jumpRoot).
 
 import { focused } from "herdr";
+import { dirname, inside, same } from "./path.js";
 
 // After the app hands the tree the keyboard (`"focus"`), how long the tree
 // makes sure it holds it: checks every ARRIVAL_STEP_MS, at most ARRIVAL_STEPS.
@@ -15,8 +16,8 @@ function focusKey() {
   return f ? `${f.space}|${f.tab}|${f.pane}|${f.terminal}` : "";
 }
 
-// The root the person chose per tab (`.` / ⌫ / a crumb), kept while the
-// tab's folder stays the one it was chosen in.
+// The root the person chose per tab (`.` / ⌫ / a crumb / a jump to nvim's
+// file), kept while the tab's folder stays the one it was chosen in.
 export class TabRoots {
   constructor() {
     this.roots = new Map(); // tab -> {tabRoot, root}
@@ -29,7 +30,7 @@ export class TabRoots {
   // The root to show for `tab` whose folder is `tabRoot`.
   rootFor(tab, tabRoot) {
     const saved = this.roots.get(tab);
-    return saved && saved.tabRoot === tabRoot ? saved.root : tabRoot;
+    return saved && same(saved.tabRoot, tabRoot) ? saved.root : tabRoot;
   }
 }
 
@@ -84,4 +85,11 @@ export class KeyboardHandover {
       if (this.arrival === arrival) this.arrival = null;
     });
   }
+}
+
+// The root a jump to `file`, nvim's file outside the tree's root, shows: the
+// tab's folder if it holds the file, else the file's repo (`top`), else its
+// folder.
+export function jumpRoot(file, tabRoot, top) {
+  return inside(file, tabRoot) ? tabRoot : top ?? dirname(file);
 }

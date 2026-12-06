@@ -343,4 +343,216 @@ assert.ok(installHint({ global: { "cmd-e": "mod.open:herdr-nvim" } }).includes("
 assert.ok(installHint({}).endsWith("Then open nvim again."));
 app.home = "/nonexistent-app-home";
 
+// A jump to nvim's file outside the tree's root goes to the tab's folder if
+// it holds the file, else the file's repo, else the file's folder.
+const { jumpRoot } = await import("../mods/herdr-nvim/tree-parts.js");
+assert.equal(jumpRoot("/vault/notes/a.md", "/vault", null), "/vault");
+assert.equal(jumpRoot("/work/repo/src/a.rs", "/vault", "/work/repo"), "/work/repo");
+assert.equal(jumpRoot("/tmp/scratch/a.md", "/vault", null), "/tmp/scratch");
+
+// --- Work that finishes late ---------------------------------------------------
+// git and listings answer when a check lets them (`later`), so a tab switch,
+// a new root or a close can come in between.
+const later = () => { let done; const p = new Promise((r) => { done = r; }); return { p, done }; };
+const entriesOf = (entries) => ok(JSON.stringify({ entries }));
+
+// A reset while expandTo waits for a listing: the old expansion stops, and
+// opens or shows nothing in the new root.
+{
+  const slow = later();
+  app.exec = async (cmd, args) => {
+    if (args[0] === "app-list" && args[1] === "/a") { await slow.p; return entriesOf([{ name: ".hidden", dir: true, hidden: true }]); }
+    if (args[0] === "app-list") return entriesOf([{ name: "b.rs", dir: false }]);
+    return ok("");
+  };
+  const m = new TreeModel();
+  m.reset("/a");
+  const old = m.expandTo("/a/.hidden/a.rs");
+  m.reset("/b");
+  assert.equal(await m.expandTo("/b/b.rs"), "/b/b.rs");
+  slow.done();
+  assert.equal(await old, null);
+  assert.equal(m.showHidden, false, "the old root's hidden folder shows nothing here");
+  assert.ok(![...m.open].some((f) => f.startsWith("/a")), "no folder of the old root opened");
+}
+
+// A → B → A: a listing of A from before both resets is stale, even though the
+// root is A again; the newest listing stays.
+{
+  let old = null, calls = 0;
+  app.exec = async (cmd, args) => {
+    if (args[0] === "app-list" && args[1] === "/aba") {
+      calls++;
+      if (calls === 1) { old = later(); await old.p; return entriesOf([{ name: "stale.rs", dir: false }]); }
+      return entriesOf([{ name: "fresh.rs", dir: false }]);
+    }
+    return entriesOf([]);
+  };
+  const m = new TreeModel();
+  m.reset("/aba");
+  const first = m.load("/aba");
+  m.reset("/b");
+  m.reset("/aba");
+  await m.load("/aba");
+  old.done();
+  assert.equal(await first, false);
+  assert.deepEqual(m.entries.get("/aba").map((e) => e.name), ["fresh.rs"]);
+}
+
+// --- The real Tree, nvim's state file, and its file outside the root ----------
+// One fake GPUI context; nvim's state file (/state/x.json) and its folder's
+// changes come when a check says (`write`); repos are /ext/<name>.
+{
+const { Tree } = await import("../mods/herdr-nvim/tree-view.js");
+const cx = { focus_handle: () => ({}), notify() {}, spawn(f) { Promise.resolve().then(() => f(cx)).catch(() => {}); }, sleep: () => new Promise(() => {}) };
+const tick = () => new Promise((r) => setTimeout(r, 0));
+const settle = async () => { for (let i = 0; i < 20; i++) await tick(); };
+const until = async (f, what = "timed out") => { for (let i = 0; i < 200 && !f(); i++) await tick(); assert.ok(f(), what); };
+let change = null, state = {}, gitWait = null;
+app.watchFolder = (dir) => { if (dir !== "/state") return new Promise(() => {}); change = later(); return change.p; };
+app.readTextFile = async () => JSON.stringify(state);
+const repoOf = (cwd) => (cwd?.startsWith("/ext/") ? `${cwd.split("/").slice(0, 3).join("/")}\n` : null);
+app.exec = async (cmd, args, opts) => {
+  if (cmd === "git" && args[0] === "rev-parse") {
+    if (gitWait && opts?.cwd?.startsWith("/ext/")) await gitWait.p;
+    const top = repoOf(opts?.cwd);
+    return top ? ok(top) : { code: 128, stdout: "", stderr: "" };
+  }
+  if (args[0] === "app-current") return ok(JSON.stringify({ file: state.file, tab_root: state.folder, watch: "/state/x.json" }));
+  if (args[0] === "app-list") return entriesOf([{ name: "src", dir: true }, { name: "x.rs", dir: false }]);
+  return ok("{}");
+};
+// nvim writes its state file: `file` (null: `:help`) in tab folder `folder`.
+const write = async (file, folder = state.folder) => {
+  state = { file, folder };
+  const c = change; c.done(["/state/x.json"]);
+  await until(() => change !== c);
+  await settle();
+};
+const open = async (tab, folder, file) => {
+  state = { file, folder };
+  app.focused = { space: "s", tab, terminal: "t1", cwd: folder };
+  change = null;
+  const t = new Tree(cx);
+  t.follow(cx);
+  await until(() => change && t.model.root === folder);
+  await settle();
+  return t;
+};
+const away = (t) => t.away && `${t.away.file} -> ${t.away.root}`;
+
+// Inside the root: selected, no row under the header.
+let t = await open("A", "/tab-a", "/tab-a/x.rs");
+assert.equal(t.current, "/tab-a/x.rs");
+assert.equal(away(t), null);
+
+// Another repo's file: the root stays, nothing is highlighted, and the row
+// names the file and the repo a jump goes to.
+await write("/ext/b/src/main.rs");
+assert.equal(t.model.root, "/tab-a");
+assert.equal(t.current, null);
+assert.equal(t.selected, -1);
+assert.equal(away(t), "/ext/b/src/main.rs -> /ext/b");
+
+// A buffer with no file (`:help`): nothing changes.
+await write(null);
+assert.equal(away(t), "/ext/b/src/main.rs -> /ext/b");
+assert.equal(t.model.root, "/tab-a");
+
+// The jump (the row's click): root B, the file selected, the row gone. It
+// is the tab's root now (TabRoots), as `.` or ⌫ would be.
+await t.jump("/ext/b/src/main.rs", cx);
+await until(() => t.current === "/ext/b/src/main.rs");
+assert.equal(t.model.root, "/ext/b");
+assert.equal(away(t), null);
+assert.equal(t.roots.rootFor("A", "/tab-a"), "/ext/b");
+// The crumb back to the tab's folder: the row comes back.
+t.setRoot("/tab-a", cx);
+await until(() => t.away);
+assert.equal(away(t), "/ext/b/src/main.rs -> /ext/b");
+
+// cmd-shift-e (shared reveal, `revealCurrent(cx, true)`): the same jump.
+await t.revealCurrent(cx, true);
+await until(() => t.current === "/ext/b/src/main.rs");
+assert.equal(t.model.root, "/ext/b");
+
+// The tab's folder moves (#89: a cd in the shell to repo C): the tree goes
+// there (the jump was for the old folder), and the row offers B again.
+await write("/ext/b/src/main.rs", "/ext/c");
+assert.equal(t.model.root, "/ext/c");
+assert.equal(away(t), "/ext/b/src/main.rs -> /ext/b");
+// A file outside the repo, in no repo but inside the tab's folder: the
+// tab's folder is where a jump goes.
+await write("/ext/c/src/x.rs", "/ext/c");
+assert.equal(t.current, "/ext/c/src/x.rs");
+assert.equal(away(t), null, "back inside: the row goes");
+t.close();
+
+// A file in no repo: a jump goes to its folder.
+t = await open("A", "/tab-a", "/notes/today.md");
+assert.equal(away(t), "/notes/today.md -> /notes");
+t.close();
+
+// Late answers (new repos each: the tree keeps repo tops it found). git still
+// looking up a repo when the tab switches: no row in the new tab. A jump
+// waiting for git when the tab switches or the view closes: the tree stays.
+gitWait = later();
+t = await open("A", "/tab-a", "/tab-a/x.rs");
+state = { file: "/ext/late/x.rs", folder: "/tab-a" };
+change.done(["/state/x.json"]);
+await settle();
+state = { file: "/tab-b/x.rs", folder: "/tab-b" };
+app.focused = { space: "s", tab: "B", terminal: "t1", cwd: "/tab-b" };
+t.follow(cx);
+await until(() => t.model.root === "/tab-b");
+gitWait.done(); await settle();
+assert.equal(away(t), null, "A's lookup puts no row in tab B");
+assert.equal(t.current, "/tab-b/x.rs");
+t.close();
+for (const after of ["switch", "close"]) {
+  gitWait = later();
+  t = await open("A", "/tab-a", `/ext/j-${after}/x.rs`);
+  const jump = t.jump(`/ext/j-${after}/x.rs`, cx);
+  await settle();
+  if (after === "switch") {
+    state = { file: null, folder: "/tab-b" };
+    app.focused = { space: "s", tab: "B", terminal: "t1", cwd: "/tab-b" };
+    t.follow(cx);
+    await until(() => t.model.root === "/tab-b");
+  } else t.close();
+  gitWait.done(); await jump; await settle();
+  assert.notEqual(t.model.root, `/ext/j-${after}`, `${after}: the late jump moved nothing`);
+  t.close();
+}
+gitWait = null;
+
+// A → B → A with the same root, A's listing still pending: the reveal from
+// before the trip doesn't resume.
+{
+  let slow = null;
+  const base = app.exec;
+  app.exec = async (cmd, args, opts) => {
+    if (args[0] === "app-list" && args[1] === "/tab-a/.hidden") { slow = later(); await slow.p; return entriesOf([{ name: "sub", dir: true }]); }
+    if (args[0] === "app-list" && args[1] === "/tab-a") return entriesOf([{ name: ".hidden", dir: true, hidden: true }]);
+    return base(cmd, args, opts);
+  };
+  t = await open("A", "/tab-a", null);
+  const old = t.reveal("/tab-a/.hidden/sub/old.rs", cx);
+  await until(() => slow);
+  for (const tab of ["B", "A"]) {
+    app.focused = { space: "s", tab, terminal: "t1", cwd: "/tab-a" };
+    t.follow(cx);
+    await settle();
+  }
+  slow.done(); await old; await settle();
+  assert.notEqual(t.current, "/tab-a/.hidden/sub/old.rs");
+  assert.ok(![...t.model.open].includes("/tab-a/.hidden/sub"));
+  app.exec = base;
+  t.close();
+}
+app.focused = null;
+}
+app.watchFolder = () => new Promise(() => {});
+app.readTextFile = async () => { throw new Error("no files in this check"); };
+
 console.log("js checks: ok");

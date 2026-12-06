@@ -16,7 +16,7 @@ export async function listFolder(path) {
 // A folder's repo top (null outside one).
 const tops = new Map();
 // Only a repo found is kept: a folder may become one (`git init`).
-async function topOf(cwd) {
+export async function topOf(cwd) {
   if (!tops.has(cwd)) {
     const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd }).catch(() => null);
     if (top?.code !== 0) return null;

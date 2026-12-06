@@ -12,10 +12,12 @@
 # With the bug the tree stays on ~/demo in 1 and never follows in 2.
 #   tests/e2e/box scene <item> tests/e2e/scenes/files-follow-cd.sh --run before
 set -euo pipefail
-rows() { # the tree's rows with ink, of its first six (28 px apart)
-  local n=0 y
-  for y in 102 130 158 186 214 242; do
-    [ "$(convert "$1" -crop 240x20+1000+$y +repage -colorspace gray -threshold 40% -format '%[fx:mean>0?1:0]' info:)" = 1 ] && n=$((n + 1))
+rows() { # the tree's rows with ink, of its first six (28 px apart), below the
+  # `↗ <file>` row when nvim's file is outside the tree's root (an accent-blue ↗)
+  local n=0 y top=102
+  [ "$(convert "$1" -crop 18x16+982+96 +repage -fx '(b>0.59 && b-r>0.2)?1:0' -format '%[fx:mean>0.02?1:0]' info:)" = 1 ] && top=126
+  for y in 0 28 56 84 112 140; do
+    [ "$(convert "$1" -crop 240x20+1000+$((top + y)) +repage -colorspace gray -threshold 40% -format '%[fx:mean>0?1:0]' info:)" = 1 ] && n=$((n + 1))
   done
   echo "$n"
 }
