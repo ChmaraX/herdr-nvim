@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # side: app
-# Scene: a pi agent with a long session: about 80 MB of log, 6000 tool calls over
-# 400 files, compacted 15 times (pi's compactions list the files before them).
-# The agent's last edit, src/last.js, comes after the last compaction; the
-# first files it ever touched only in the compactions' lists. cmd-o must show
-# the agent's files quickly: this scene times `pick-file --list` (what cmd-o
-# gathers) up to its first rows, and checks both ends of the session are
-# listed. Before: the whole 80 MB was parsed, then git ran, then rows showed.
+# Scene: a pi agent with a long session (about 70 MB of log, 6000 tool calls
+# over 400 files, compacted 15 times; pi's compactions list the files before
+# them) in a large repo (30000 files, 60000 untracked build files). The
+# agent's last edit, src/last.js, comes after the last compaction; the first
+# files it touched only in the compactions' lists. cmd-o must show the
+# agent's files quickly: this scene times `pick-file --list` (what cmd-o
+# gathers) to its first rows, and checks both ends of the session are listed.
+# Before: the whole log was parsed and git ran over the repo before any row.
 #   tests/e2e/box scene <item> tests/e2e/scenes/picker-long-session.sh --run after
 set -euo pipefail
 T=/tmp/scene-long
@@ -25,7 +26,23 @@ case ${1:?setup, play, check or crop} in
     rm -rf "$T"; mkdir -p "$T" ~/demo/src/gen
     for i in $(seq 0 399); do echo "export const f$i = $i;" >"src/gen/f$i.js"; done
     echo 'export const last = 0;' >src/last.js
+    python3 - <<'PY'
+import os
+for d in range(150):
+    os.makedirs(f"vendor/p{d:03}", exist_ok=True)
+    for f in range(200):
+        open(f"vendor/p{d:03}/m{f:03}.js", "w").write(f"export const v{f} = {d};\n")
+PY
     git add -A && git -c user.email=box@x -c user.name=box commit -qm 'gen' >/dev/null
+    python3 - <<'PY'
+import os
+os.makedirs("build", exist_ok=True)
+for f in range(60000):
+    open(f"build/out{f:05}.js", "w").write("x\n")
+for d in range(40):
+    for f in range(200):
+        open(f"vendor/p{d:03}/m{f:03}.js", "a").write("// fmt\n")
+PY
     made=$(app space ~/demo)
     space=$(printf %s "$made" | python3 -c 'import json,sys; print(json.load(sys.stdin)["space"])')
     read -r tab term < <(app do tab.new "{\"name\":\"long\",\"space\":\"$space\",\"folder\":\"$HOME/demo\",\"argv\":[\"pi\"]}" |
@@ -114,9 +131,11 @@ first = p.stdout.readline()
 ms = int((time.monotonic() - t0) * 1000)
 rest = p.stdout.read(); p.wait()
 last = json.loads((rest.strip().splitlines() or [first])[-1])
+# The agent's 401 files lead the list; vendor's 8000 changes follow under git.
 listed = [c["path"] for c in last["candidates"] if c.get("session", True) and c.get("kind") != "repo"]
-print(f"pick-file to its first rows: {ms} ms (limit {limit} ms); {len(listed)} files listed")
+print(f"pick-file to its first rows: {ms} ms (limit {limit} ms); to the last: {int((time.monotonic() - t0) * 1000)} ms; {len(listed)} files listed")
 ok = any(p.endswith("src/last.js") for p in listed) and any(p.endswith("src/gen/f0.js") for p in listed)
+listed = listed[:401]
 print("lists src/last.js (after the last compaction) and src/gen/f0.js (only before it):", ok)
 sys.exit(0 if ok and ms <= int(limit) else 1)
 PY
