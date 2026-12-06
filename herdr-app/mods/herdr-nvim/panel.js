@@ -73,6 +73,21 @@ export function nvimPanes(tab) {
   return nvimTerminals(tab).filter((t) => shown.has(t));
 }
 
+// nvim's place behind another pane's zoom: the pane is in the tab (`nvimPanes`,
+// `previewPane`), the person sees only the zoomed one. That zoom ends and
+// nvim's place gets the keyboard (focusing it first would move the zoom onto
+// it). True when it did: cmd-e then shows nvim, not closes a pane the person
+// can't see. Without a zoom, or with nvim's own, false: nvim is on screen.
+export function unhideNvim(tab) {
+  const terminal = nvimPanes(tab)[0];
+  const place = (terminal && panes().find((p) => p.terminal === terminal)?.pane) ?? previewPane(tab);
+  const zoomed = panes().find((p) => p.tab === tab && p.zoomed);
+  if (!place || !zoomed || zoomed.pane === place) return false;
+  run("pane.zoom", { pane: zoomed.pane });
+  run("pane.focus", { pane: place });
+  return true;
+}
+
 // The tab's parked nvim: running, in no pane (`terminal.park`, sync.js),
 // so the next Files shows it again as it was, with no process to start.
 export function parkedNvim(tab) {
