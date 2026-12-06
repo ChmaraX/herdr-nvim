@@ -22,6 +22,7 @@ Two backends behind `agents.lua` (`list`, `send`), chosen by `exec.host()`:
 
 ## Driving it in the box
 
+- TUI, the sidebar: `tests/e2e/scenes/comments-tui.sh` (`\aS` submits once; `\as` and `\ai` stay unsent in pi's input).
 - App, the app's own nvim (cmd-e): `tests/e2e/scenes/comments-app-pane.sh`. A pi in another space must get nothing.
 - App, the user's own nvim: `tests/e2e/scenes/comments-own-nvim-app.sh`, or by hand: `app space ~/demo`, `app do pane.split '{"direction":"right","argv":["pi"]}'`, then `app hc send t1 "nvim -u <init prepending /opt/herdr-nvim to rtp, calling setup()> src/greet.js"`; `app type '2G\ac'`, text, `app key Return`, `app type '\aS'`; `app screen t2` shows the prompt in pi. `\as` / `\ai` leave it in pi's input (`[paste #1 …]`), unsent.
 

@@ -57,8 +57,9 @@ types, CI), say how it was checked.
 ## Making the before/after
 
 One scene, run twice with `box scene` ([tests/e2e/README.md](../../../tests/e2e/README.md)): on `main` it must fail on the
-bug's `FAIL` line, on your branch it must pass. Write the scene outside the worktree (it's proof, not part of the
-PR), with `setup`, `play`, `check` and `crop`. Commit first: the box copies the committed state.
+bug's `FAIL` line, on your branch it must pass. Add it as `tests/e2e/scenes/<area>-<what>.sh`, with `setup`, `play`,
+`check` and `crop`, and commit it with the change: it stays as the feature's check, named in its
+`.agents/skills/verify/features/*.md` entry. Commit first: the box copies the committed state.
 
 **Pick the side** with a line `# side: app` or `# side: tui` near the top of the scene (`tests/e2e/box sides`
 lists them; a scene without one exits 2):
@@ -71,9 +72,9 @@ lists them; a scene without one exits 2):
 tests/e2e/box build                                     # once, and after the box changes on main (a PR's Cargo.lock: box up handles it)
 git worktree add --detach ../main-wt origin/main
 tests/e2e/box up pr-main ../main-wt
-tests/e2e/box scene pr-main ~/scenes/my-fix.sh --run before    # scene: <before dir> (exit 1)
+tests/e2e/box scene pr-main tests/e2e/scenes/my-fix.sh --run before   # scene: <before dir> (exit 1)
 tests/e2e/box up pr-mine .
-tests/e2e/box scene pr-mine ~/scenes/my-fix.sh --run after     # scene: <after dir> (exit 0)
+tests/e2e/box scene pr-mine tests/e2e/scenes/my-fix.sh --run after    # scene: <after dir> (exit 0)
 tests/e2e/box down pr-main; tests/e2e/box down pr-mine; git worktree remove ../main-wt
 ```
 

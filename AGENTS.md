@@ -11,8 +11,8 @@ It has two sides, served by one Rust binary (`herdr-nvim`) and one Lua plugin:
 
 ## Where things are
 
-- `src/`: the binary. `daemon/` (the hidden nvim per tab, its socket registry), `picker.rs`, `candidates.rs`,
-  `sessions.rs` (what the agent touched, from its session files), `layout.rs` / `maneuver.rs` (the sidebar
+- `src/`: the binary. `daemon/` (the hidden nvim per tab, its socket registry), `picker.rs`,
+  `agentfiles/` (what the agent and its sub-agents touched, from each one's own log), `layout.rs` / `maneuver.rs` (the sidebar
   split), `app/` (the app mod's side: tree, preview, mermaid), `install/` (`herdr-nvim app-install`).
 - `lua/herdr-nvim/`, `plugin/`: the nvim side: comments, the prompt sent to the agent, `:Herdr`.
 - `herdr-app/mods/`: the app mod (JavaScript, Herdr's mod API). `herdr-app/e2e/`: its end to end on a Mac.

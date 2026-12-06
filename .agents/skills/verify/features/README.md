@@ -4,7 +4,7 @@ This is a behavior-level list of what herdr-nvim does for a user: an nvim sideba
 
 ## Baseline
 
-- Drive the real app in the box. Commands and tape writing are in [tests/e2e/README.md](../../../../tests/e2e/README.md). Templates live in `tests/e2e/smoke/`.
+- Drive the real app in the box. Commands, scenes and tapes are in [tests/e2e/README.md](../../../../tests/e2e/README.md). Scenes (the proof, one side each: `app` or `tui`) live in `tests/e2e/scenes/`; smoke tapes in `tests/e2e/smoke/`.
 - Every `box record` starts fresh: a new herdr session, no herdr-nvim state or config, no nvim swap files, no pi sessions, and a clean `~/demo` (a small git repo with `src/greet.js` and `src/main.js`).
 - herdr's prefix is `ctrl+b`. `prefix+e` toggles the sidebar and `prefix+o` opens the file picker.
 - If an agent is needed, start `pi` in the pane. It answers from a mock LLM scenario (`box up … --scenario s.json`, templates `smoke/*.scenario.json`). No other agent is installed.

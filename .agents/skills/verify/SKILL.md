@@ -7,7 +7,7 @@ description: Reproduce a herdr-nvim bug or verify a fix in the real app (herdr +
 
 The box is a fresh, isolated, offline copy of the real app: herdr, herdr-nvim
 built from your worktree, and a real `pi` agent whose model is a scripted mock.
-Commands and limits: `tests/e2e/README.md`. Templates: `tests/e2e/smoke/`.
+Commands and limits: `tests/e2e/README.md`. Examples: `tests/e2e/scenes/`.
 What each feature does and how a user triggers it: [features/README.md](features/README.md)
 (read the index, then only the entries you need).
 
@@ -31,24 +31,27 @@ and `nvim --headless --noplugin -u NONE -l tests/run.lua` are fine.
 3. **Explore** step by step until you know how a user hits the bug:
    `box exec <item> -- herdr pane list | pane read <pane> | pane send-keys …`,
    or any command to check state (files, logs, env, transcripts).
-4. **Write repro.tape:** the user's steps as real keypresses.
-   Follow the canonical tape mechanics in `tests/e2e/README.md#writing-a-tape`.
-   Or write a scene (`tests/e2e/README.md#scenes`): the same keys plus a
-   `check` that prints `FAIL <reason>`, run with `box scene <item> s.sh --run before`;
-   its verdict is an exit code, and the issue factory and PR skill use it.
-   A scene names its side (`# side: tui`, or `# side: app` for the Herdr app
-   mod: a fresh Linux Herdr app, driven with `box exec <item> -- app help`'s verbs
-   after `app up`).
-5. **Record on main** (worktree at main): `box record <item> repro.tape --run before`. Proof
-   lands in `~/.cache/hnv-box/<item>/before/` (`$HNV_BOX_PROOF_DIR` overrides
-   the root), stamped with `.worktree-rev` (commit, `(dirty)`) and `versions.txt`.
-6. **After the fix** (worktree at the fix or PR head): record the **same
-   tape** with `--run after` (it rebuilds from the worktree first). Check `after/.worktree-rev` names the fix commit.
+4. **Write a scene** (`tests/e2e/README.md#scenes`): `tests/e2e/scenes/<area>-<what>.sh`,
+   the user's steps as real keys and clicks, plus a `check` that prints
+   `FAIL <what the user sees that is wrong>`. It names its side (`# side: tui`,
+   or `# side: app` for the Herdr app mod: a fresh Linux Herdr app, driven with
+   `box exec <item> -- app help`'s verbs). In `play`, wait for state (`app until`,
+   `Wait+Screen`), not fixed sleeps. Commit it with the fix; name it in the
+   feature's `features/*.md` entry. The issue factory and the PR skill use its exit code.
+5. **Run it on main** (worktree at main): `box scene <item> <scene.sh> --run before`.
+   It must exit 1 on the bug's `FAIL` line. Proof lands in
+   `~/.cache/hnv-box/_scenes/<item>/before/` (`$HNV_BOX_PROOF_DIR` overrides the
+   root), stamped with `.worktree-rev` (commit, `(dirty)`) and `versions.txt`.
+6. **After the fix** (worktree at the fix or PR head): run the **same scene**
+   with `--run after`; it must exit 0. Check `after/.worktree-rev` names the fix commit.
    For a PR, also run `box test <item>`.
+
+Tapes (`box record`, `tests/e2e/README.md#writing-a-tape`) stay for exploring
+and for the smoke and regress tapes; new proof is a scene.
 
 ## Tests and the box
 - The box is the proof. Whenever a user can hit the bug, `before` and
-  `after` come from the same box tape.
+  `after` come from the same scene.
 - If a cheap, clear test (cargo or lua) shows the same failure, write it too
   and commit it **before** the fix, so history shows it failing first. Skip
   it when it would be expensive, integration-heavy, or unclear.
@@ -59,11 +62,11 @@ and `nvim --headless --noplugin -u NONE -l tests/run.lua` are fine.
 ## Driving
 - Use the keys a user presses (`ctrl+b e`, `ctrl+b o`, `\ac`…). Use `box exec`
   to inspect state after the user steps, not to replace them.
-- Tape mechanics (`Source tapes/_start.tape`, waits, screenshots, final sleeps) are canonical in `tests/e2e/README.md#writing-a-tape`.
+- Scene parts and the `app` verbs: `tests/e2e/README.md#scenes`. Tape mechanics: `tests/e2e/README.md#writing-a-tape`.
 
 ## Proof
 - The bug must show on main (`before/`) and be gone on the fix (`after/`),
-  with the same tape. Each run dir's `.worktree-rev` must match the commit
+  with the same scene. Each run dir's `.worktree-rev` must match the commit
   you claim.
 - Show the trigger and the end result in the same recording.
 - Check the real effect, not only pixels: file contents, the agent's input,

@@ -17,9 +17,10 @@ herdr-nvim also serves the Herdr desktop app (herdr-app + herdr-core), from the 
 
 Install into a Herdr app home with `herdr-app/install.sh`, then use Files / `cmd-e` / `cmd-o` in the window.
 
-## Driving it
+## Driving it in the box
 
-- Not in the TUI box (macOS app). `herdr-app/e2e/run.sh --app-bin <Herdr binary> --proof DIR` is a smoke test of the main flows (about a minute) against a private app and a private core (its own home, XDG dirs and sockets), posting keys to that app's PID only. It writes `run.log`, `app.log` and screenshots into `DIR`. `--only <flows>` (comma-separated: picker, tree, preview, teardown) runs the setup and the first flow, then just those.
+- The box's app side: a scene with `# side: app` gets a fresh private Linux Herdr app with the mod installed from the worktree, driven with `app` verbs (`box exec <item> -- app help`; [tests/e2e/README.md#the-app-side](../../../../tests/e2e/README.md#the-app-side)). The scenes named above are the examples. Linux only: `cmd-` keys are Super, no macOS menus.
+- What only macOS shows (⌘ keys, menus), trusted code only: `herdr-app/e2e/run.sh --app-bin <Herdr binary> --proof DIR` is a smoke test of the main flows (about a minute) against a private app and a private core (its own home, XDG dirs and sockets), posting keys to that app's PID only. It writes `run.log`, `app.log` and screenshots into `DIR`. `--only <flows>` (comma-separated: picker, tree, preview, teardown) runs the setup and the first flow, then just those.
 - Never run it against the person's own app home, core or daemons; never foreground a window; drop `HC_SCOPE` for every `hc` call.
 
 ## Gotchas
