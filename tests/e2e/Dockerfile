@@ -121,6 +121,8 @@ ENV PATH=/home/box/.local/bin:/opt/box/bin:$PATH
 # display (Xvfb, started by box-init). Xvfb + xdotool + python3-xlib: the
 # display and real X input (XTest). Mesa: software Vulkan/GL (the app renders
 # on the CPU). librsvg + imagemagick: the cursor drawn on the clip's frames.
+# herdr-core 0.1.23 or later: it hands a terminal's program the OSC 7577
+# token, so pi reports its session (cmd-o reads it).
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends \
       xvfb xauth x11-utils xdotool python3 python3-xlib librsvg2-bin imagemagick \
@@ -128,7 +130,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libxcb1 libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libfontconfig1 libfreetype6 \
  && rm -rf /var/lib/apt/lists/*
 ARG HERDR_APP=0.1.18
-ARG HERDR_CORE=0.1.22
+ARG HERDR_CORE=0.1.23
 RUN case "$TARGETARCH" in arm64) a=aarch64;; amd64) a=x86_64;; esac \
  && mkdir -p /opt/herdr \
  && curl -fsSL "https://releases.herdr.dev/app/${HERDR_APP}/herdr-app-linux-${a}.tar.gz" | tar xz -C /opt/herdr \

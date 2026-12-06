@@ -4,6 +4,8 @@
 # its own tab of the Herdr app. Agent A edits src/a.md; then agent B edits
 # src/b.md, so B's session log is the newest. cmd-o in agent A's tab must list
 # A's own file. With the bug it lists B's (the newest log in the folder wins).
+# A third Claude, C, has just started: it has its record but no transcript
+# yet. cmd-o in C's tab must list neither A's nor B's file.
 # The stand-in Claude writes what real Claude Code writes: its transcript in
 # ~/.claude/projects/<cwd slug>/<id>.jsonl and ~/.claude/sessions/<pid>.json.
 #   tests/e2e/box scene <item> tests/e2e/scenes/claude-session-by-pid.sh --run before
@@ -39,8 +41,9 @@ rows = [
      "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_e",
        "content": "The file has been updated."}]}, "uuid": "u3", "timestamp": iso},
 ]
-with open(os.path.join(proj, f"{sid}.jsonl"), "w") as f:
-    f.write("".join(json.dumps(r) + "\n" for r in rows))
+if edited != "-":  # "-": a fresh session, no transcript yet
+    with open(os.path.join(proj, f"{sid}.jsonl"), "w") as f:
+        f.write("".join(json.dumps(r) + "\n" for r in rows))
 out = sys.stdout
 out.write("\033]7501;state=idle:app=claude\033\\")
 out.write(f"\r\n Claude Code (box stand-in) - agent {name}\r\n Done: one edit.\r\n> ")
@@ -68,10 +71,12 @@ PY
     sleep 1.5                                   # B's log is written later: the newest
     read -r tab_b term_b < <(tab "agent B" src/b.md)
     app until "app screen $term_b | grep -q 'agent B'" 15
+    read -r tab_c term_c < <(tab "agent C" -)
+    app until "app screen $term_c | grep -q 'agent C'" 15
     app do tab.close "{\"id\":\"$first\",\"confirmed\":true}" >/dev/null || true
     app do tab.select "{\"id\":\"$tab_a\"}" >/dev/null
     app do pane.focus "{\"terminal\":\"$term_a\"}" >/dev/null
-    echo "$tab_a $term_a $tab_b $term_b" >"$S/ids"
+    echo "$tab_a $term_a $tab_b $term_b $tab_c $term_c" >"$S/ids"
     ls -l --time-style=+%T ~/.claude/sessions ~/.claude/projects/*/
     sleep 1
     ;;
@@ -101,6 +106,17 @@ PY
     if printf '%s\n' "$screen" | grep -q 'src/b\.md'; then
       echo "FAIL cmd-o in agent A's tab also lists src/b.md, agent B's file"; exit 1
     fi
-    echo "ok: cmd-o in agent A's tab lists A's own src/a.md, not B's src/b.md"
+    # C, fresh: what pick-file lists for it (as cmd-o in its tab runs it).
+    read -r _ _ _ _ tab_c term_c <"$S/ids"
+    space=$(app ls | python3 -c 'import json,sys; print([s["id"] for s in json.load(sys.stdin)["spaces"] if s["tabs"]][0])')
+    c_list=$(for v in $(env | grep -oE '^(HERDR_[A-Z_]+|HC_[A-Z_]+)=' | tr -d =); do unset "$v"; done
+      export DISPLAY=:9 XDG_RUNTIME_DIR=/tmp/xdg; . /home/box/app/env
+      "$HERDR_APP_HOME/mods/herdr-nvim/bin/herdr-nvim" pick-file --list \
+        --ctx "{\"space\":\"$space\",\"tab\":\"$tab_c\",\"terminal\":\"$term_c\"}" | tail -1)
+    printf '%s\n' "$c_list" >"$SCENE_OUT/agent-c.json"
+    if printf '%s' "$c_list" | grep -qE 'src/[ab]\.md'; then
+      echo "FAIL cmd-o for agent C, fresh with no log yet, lists another agent's file: $c_list"; exit 1
+    fi
+    echo "ok: cmd-o in agent A's tab lists A's own src/a.md, not B's src/b.md; fresh agent C lists neither"
     ;;
 esac

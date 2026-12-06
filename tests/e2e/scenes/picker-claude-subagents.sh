@@ -3,8 +3,9 @@
 # Scene (PR #41, app side): the same Claude stand-in as scene.sh (box-claude-setup:
 # the parent reads src/greet.js, a sub-agent writes ~/notes/plan.md and edits
 # ~/notes/todo.md), run in a tab of the Herdr app. The app finds the session as
-# a file path (src/app/session.rs find, kind: path). cmd-o must list both
-# ~/notes files; with the bug only src/greet.js shows.
+# its session by Claude's record for its process (sessions/<pid>.json). cmd-o
+# must list both ~/notes files, marked ↳ with the sub-agent's type; with the
+# bug only src/greet.js shows.
 set -euo pipefail
 case ${1:?setup, play, check or crop} in
   setup)
@@ -54,6 +55,10 @@ SH
       { echo "FAIL cmd-o does not list the files Claude's sub-agent touched (~/notes/:${missing})"; exit 1; }
     printf '%s\n' "$screen" | grep 'plan\.md' | grep -q 'new' ||
       { echo "FAIL ~/notes/plan.md, written by the sub-agent, has no new badge"; exit 1; }
-    echo "ok: cmd-o lists the sub-agent's ~/notes/plan.md (new) and ~/notes/todo.md"
+    for f in plan todo; do
+      printf '%s\n' "$screen" | grep "$f\.md" | grep -q '↳general-purpose' ||
+        { echo "FAIL ~/notes/$f.md is not marked ↳general-purpose, the sub-agent that touched it"; exit 1; }
+    done
+    echo "ok: cmd-o lists the sub-agent's ~/notes/plan.md (new) and ~/notes/todo.md, both ↳general-purpose"
     ;;
 esac

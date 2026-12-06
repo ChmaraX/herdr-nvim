@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# side: app
+# Scene: a pi agent with a long session: 80 MB of log, 6000 tool calls over
+# 400 files, compacted 15 times (pi's compactions list the files before them).
+# The agent's last edit, src/last.js, comes after the last compaction; the
+# first files it ever touched only in the compactions' lists. cmd-o must show
+# the agent's files quickly: this scene times `pick-file --list` up to the
+# first rows (the agent's) and to git's, and checks both ends of the session
+# are listed. Before: the whole 80 MB was parsed, in one go with git.
+#   tests/e2e/box scene <item> tests/e2e/scenes/picker-long-session.sh --run after
+set -euo pipefail
+T=/tmp/scene-long
+# The first rows, as this box times them (its CPU is slower than a Mac's).
+LIMIT_MS=400
+picker_term() {
+  local t
+  for t in $(app hc ls --json | python3 -c 'import json,sys; [print(t["address"]) for t in json.load(sys.stdin)["terminals"] if t["state"]=="live"]'); do
+    app hc get "$t" --json | grep -q '"picker"' && { echo "$t"; return 0; }
+  done
+  return 1
+}
+in_app() { # run herdr-nvim as the app's mod runs it
+  for v in $(env | grep -oE '^(HERDR_[A-Z_]+|HC_[A-Z_]+)=' | tr -d =); do unset "$v"; done
+  export DISPLAY=:9 XDG_RUNTIME_DIR=/tmp/xdg; . /home/box/app/env
+  "$HERDR_APP_HOME/mods/herdr-nvim/bin/herdr-nvim" "$@"
+}
+export -f picker_term
+case ${1:?setup, play, check or crop} in
+  setup)
+    rm -rf "$T"; mkdir -p "$T" ~/demo/src/gen
+    for i in $(seq 0 399); do echo "export const f$i = $i;" >"src/gen/f$i.js"; done
+    echo 'export const last = 0;' >src/last.js
+    git add -A && git -c user.email=box@x -c user.name=box commit -qm 'gen' >/dev/null
+    made=$(app space ~/demo)
+    space=$(printf %s "$made" | python3 -c 'import json,sys; print(json.load(sys.stdin)["space"])')
+    read -r tab term < <(app do tab.new "{\"name\":\"long\",\"space\":\"$space\",\"folder\":\"$HOME/demo\",\"argv\":[\"pi\"]}" |
+      python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["tab"], d["terminal"])')
+    app do tab.close "{\"id\":\"$(printf %s "$made" | python3 -c 'import json,sys; print(json.load(sys.stdin)["tab"])')\",\"confirmed\":true}" >/dev/null || true
+    app until "app screen $term | grep -q mock-1" 30
+    # One real turn, so pi has a session file and reports it: edit src/last.js.
+    python3 - <<'PY'
+import json
+json.dump({"turns": [{"text": "Editing.", "tools": [{"name": "edit", "args": {"path": "src/last.js",
+  "edits": [{"oldText": "last = 0", "newText": "last = 1"}]}}]}, {"text": "Done."}]},
+  open("/proof/scenario.json", "w"))
+PY
+    app hc send "$term" "Edit src/last.js" >/dev/null
+    app hc wait "$term" --timeout 60 >/dev/null
+    log=$(ls -t ~/.pi/agent/sessions/*/*.jsonl | head -1)
+    # Grow it to 80 MB before its last turn, as a long session is: tool calls
+    # with big results, a compaction every 400 calls.
+    python3 - "$log" <<'PY'
+import json, sys
+log = sys.argv[1]
+lines = open(log).read().splitlines()
+head, tail = lines[:2], lines[2:]
+big = "x" * 12000
+out = []
+def ts(i): return "2026-12-0%dT%02d:%02d:%02d.000Z" % (1 + i // 40000 % 4, i // 3600 % 24, i // 60 % 60, i % 60)
+for i in range(6000):
+    path = f"src/gen/f{i % 400}.js"
+    tool = "edit" if i % 7 == 0 else "read"
+    out.append(json.dumps({"type": "message", "id": f"a{i}", "parentId": None, "timestamp": ts(i),
+        "message": {"role": "assistant", "content": [{"type": "toolCall", "id": f"c{i}", "name": tool,
+            "arguments": {"path": path}}]}}))
+    out.append(json.dumps({"type": "message", "id": f"r{i}", "parentId": f"a{i}", "timestamp": ts(i),
+        "message": {"role": "toolResult", "toolCallId": f"c{i}", "toolName": tool,
+            "content": [{"type": "text", "text": big}], "isError": False}}))
+    if i % 400 == 399:
+        seen = sorted({f"src/gen/f{j % 400}.js" for j in range(i + 1)})
+        out.append(json.dumps({"type": "compaction", "id": f"k{i}", "parentId": f"r{i}", "timestamp": ts(i),
+            "summary": "s" * 2000, "firstKeptEntryId": f"r{i}", "tokensBefore": 1,
+            "details": {"readFiles": seen, "modifiedFiles": []}}))
+open(log, "w").write("\n".join(head + out + tail) + "\n")
+PY
+    ls -l "$log"
+    echo "$tab $term $space" >"$T/ids"
+    app do tab.select "{\"id\":\"$tab\"}" >/dev/null
+    app do pane.focus "{\"terminal\":\"$term\"}" >/dev/null
+    sleep 1
+    ;;
+  play) # cmd-o (Super+o on Linux)
+    app sequence '[["move",900,500,640,400,10],["sleep",0.5]]'
+    app key o Super_L
+    sleep 3
+    ;;
+  check)
+    read -r tab term space <"$T/ids"
+    # pick-file --list prints the rows as they come, each with its time.
+    in_app pick-file --list --ctx "{\"space\":\"$space\",\"tab\":\"$tab\",\"terminal\":\"$term\"}" >"$T/list.jsonl"
+    python3 - "$T/list.jsonl" "$LIMIT_MS" <<'PY' | tee "$SCENE_OUT/timing.txt"
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+first, last = rows[0], rows[-1]
+print(f"first rows (the agent's): {first['ms']} ms, {len(first['candidates'])} rows")
+print(f"with git: {last['ms']} ms, {len(last['candidates'])} rows")
+paths = [c["path"] for c in last["candidates"]]
+ok = any(p.endswith("src/last.js") for p in paths) and any(p.endswith("src/gen/f0.js") for p in paths)
+print("lists src/last.js (after the last compaction) and src/gen/f0.js (only in the compactions):", ok)
+sys.exit(0 if ok and first["ms"] <= int(sys.argv[2]) else 1)
+PY
+    status=${PIPESTATUS[0]}
+    picker=$(picker_term) && app screen "$picker" | sed -n '1,6p'
+    [ "$status" = 0 ] || { echo "FAIL the long session's files took over ${LIMIT_MS} ms, or its first or last files are missing"; exit 1; }
+    echo "ok: $(head -1 "$SCENE_OUT/timing.txt")"
+    ;;
+esac
