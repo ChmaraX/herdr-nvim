@@ -109,13 +109,17 @@ PY
     # C, fresh: what pick-file lists for it (as cmd-o in its tab runs it).
     read -r _ _ _ _ tab_c term_c <"$S/ids"
     space=$(app ls | python3 -c 'import json,sys; print([s["id"] for s in json.load(sys.stdin)["spaces"] if s["tabs"]][0])')
-    c_list=$(for v in $(env | grep -oE '^(HERDR_[A-Z_]+|HC_[A-Z_]+)=' | tr -d =); do unset "$v"; done
-      export DISPLAY=:9 XDG_RUNTIME_DIR=/tmp/xdg; . /home/box/app/env
-      "$HERDR_APP_HOME/mods/herdr-nvim/bin/herdr-nvim" pick-file --list \
-        --ctx "{\"space\":\"$space\",\"tab\":\"$tab_c\",\"terminal\":\"$term_c\"}" | tail -1)
+    bin=$(ls -d /home/box/app/data/herdr-nvim/app/*/bin/herdr-nvim | head -1)
+    c_list=$(env -i HOME="$HOME" PATH="$PATH" HERDR_NVIM_HOST=app XDG_STATE_HOME=/home/box/app/state \
+      XDG_RUNTIME_DIR=/tmp/xdg HC_SESSION="$(ls /home/box/app/state/herdr-core)" \
+      "$bin" pick-file --list --ctx "{\"space\":\"$space\",\"tab\":\"$tab_c\",\"terminal\":\"$term_c\"}" | tail -1)
     printf '%s\n' "$c_list" >"$SCENE_OUT/agent-c.json"
-    if printf '%s' "$c_list" | grep -qE 'src/[ab]\.md'; then
-      echo "FAIL cmd-o for agent C, fresh with no log yet, lists another agent's file: $c_list"; exit 1
+    # The rows cmd-o lists (not the repo's files, found only by typing).
+    c_rows=$(printf '%s' "$c_list" | python3 -c 'import json,sys
+for c in json.load(sys.stdin)["candidates"]:
+    if c.get("session", True) and c.get("kind") != "repo": print(c["path"])')
+    if printf '%s' "$c_rows" | grep -qE 'src/[ab]\.md'; then
+      echo "FAIL cmd-o for agent C, fresh with no log yet, lists another agent's file: $c_rows"; exit 1
     fi
     echo "ok: cmd-o in agent A's tab lists A's own src/a.md, not B's src/b.md; fresh agent C lists neither"
     ;;

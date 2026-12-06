@@ -4,9 +4,9 @@
 # 400 files, compacted 15 times (pi's compactions list the files before them).
 # The agent's last edit, src/last.js, comes after the last compaction; the
 # first files it ever touched only in the compactions' lists. cmd-o must show
-# the agent's files quickly: this scene times `pick-file --list` up to the
-# first rows (the agent's) and to git's, and checks both ends of the session
-# are listed. Before: the whole 80 MB was parsed, in one go with git.
+# the agent's files quickly: this scene times `pick-file --list` (what cmd-o
+# gathers) up to its first rows, and checks both ends of the session are
+# listed. Before: the whole 80 MB was parsed, then git ran, then rows showed.
 #   tests/e2e/box scene <item> tests/e2e/scenes/picker-long-session.sh --run after
 set -euo pipefail
 T=/tmp/scene-long
@@ -18,11 +18,6 @@ picker_term() {
     app hc get "$t" --json | grep -q '"picker"' && { echo "$t"; return 0; }
   done
   return 1
-}
-in_app() { # run herdr-nvim as the app's mod runs it
-  for v in $(env | grep -oE '^(HERDR_[A-Z_]+|HC_[A-Z_]+)=' | tr -d =); do unset "$v"; done
-  export DISPLAY=:9 XDG_RUNTIME_DIR=/tmp/xdg; . /home/box/app/env
-  "$HERDR_APP_HOME/mods/herdr-nvim/bin/herdr-nvim" "$@"
 }
 export -f picker_term
 case ${1:?setup, play, check or crop} in
@@ -86,22 +81,31 @@ PY
     ;;
   check)
     read -r tab term space <"$T/ids"
-    # pick-file --list prints the rows as they come, each with its time.
-    in_app pick-file --list --ctx "{\"space\":\"$space\",\"tab\":\"$tab\",\"terminal\":\"$term\"}" >"$T/list.jsonl"
-    python3 - "$T/list.jsonl" "$LIMIT_MS" <<'PY' | tee "$SCENE_OUT/timing.txt"
-import json, sys
-rows = [json.loads(l) for l in open(sys.argv[1])]
-first, last = rows[0], rows[-1]
-print(f"first rows (the agent's): {first['ms']} ms, {len(first['candidates'])} rows")
-print(f"with git: {last['ms']} ms, {len(last['candidates'])} rows")
-paths = [c["path"] for c in last["candidates"]]
-ok = any(p.endswith("src/last.js") for p in paths) and any(p.endswith("src/gen/f0.js") for p in paths)
-print("lists src/last.js (after the last compaction) and src/gen/f0.js (only in the compactions):", ok)
-sys.exit(0 if ok and first["ms"] <= int(sys.argv[2]) else 1)
+    # pick-file --list prints the agent's rows as soon as it has them (then
+    # again with git's): timed to its first line, as the app's mod runs it.
+    bin=$(ls -d /home/box/app/data/herdr-nvim/app/*/bin/herdr-nvim | head -1)
+    python3 - "$bin" "$space" "$tab" "$term" "$LIMIT_MS" <<'PY' | tee "$SCENE_OUT/timing.txt"
+import json, os, subprocess, sys, time
+binary, space, tab, term, limit = sys.argv[1:]
+env = {"HOME": os.environ["HOME"], "PATH": os.environ["PATH"], "HERDR_NVIM_HOST": "app",
+       "XDG_STATE_HOME": "/home/box/app/state", "XDG_RUNTIME_DIR": "/tmp/xdg",
+       "HC_SESSION": os.listdir("/home/box/app/state/herdr-core")[0]}
+ctx = json.dumps({"space": space, "tab": tab, "terminal": term})
+t0 = time.monotonic()
+p = subprocess.Popen([binary, "pick-file", "--list", "--ctx", ctx], stdout=subprocess.PIPE, env=env, text=True)
+first = p.stdout.readline()
+ms = int((time.monotonic() - t0) * 1000)
+rest = p.stdout.read(); p.wait()
+last = json.loads((rest.strip().splitlines() or [first])[-1])
+listed = [c["path"] for c in last["candidates"] if c.get("session", True) and c.get("kind") != "repo"]
+print(f"pick-file to its first rows: {ms} ms (limit {limit} ms); {len(listed)} files listed")
+ok = any(p.endswith("src/last.js") for p in listed) and any(p.endswith("src/gen/f0.js") for p in listed)
+print("lists src/last.js (after the last compaction) and src/gen/f0.js (only before it):", ok)
+sys.exit(0 if ok and ms <= int(limit) else 1)
 PY
     status=${PIPESTATUS[0]}
     picker=$(picker_term) && app screen "$picker" | sed -n '1,6p'
-    [ "$status" = 0 ] || { echo "FAIL the long session's files took over ${LIMIT_MS} ms, or its first or last files are missing"; exit 1; }
+    [ "$status" = 0 ] || { echo "FAIL $(head -1 "$SCENE_OUT/timing.txt"), or the session's first or last files are missing"; exit 1; }
     echo "ok: $(head -1 "$SCENE_OUT/timing.txt")"
     ;;
 esac
