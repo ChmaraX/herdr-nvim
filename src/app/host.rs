@@ -11,6 +11,7 @@ use anyhow::{Context, Result};
 use serde_json::{json, Value};
 
 use crate::{
+    agentfiles::{Agent, Reported},
     config::Sidebar,
     daemon,
     herdr::{AgentInfo, Herdr, PaneSnapshot, TabInfo},
@@ -22,6 +23,47 @@ use super::{doc, rpc, tab_id};
 
 #[derive(Default)]
 pub struct AppHost;
+
+/// Pure: the facts of terminal `address` from `terminal.list`, with the
+/// agents it started (`parent`), theirs too. `resume` reads the command a
+/// terminal's program reported (`resume::argv`).
+pub(crate) fn agent_in(
+    list: &Value,
+    address: &str,
+    resume: &dyn Fn(&str, u32) -> Option<Vec<String>>,
+) -> Option<Agent> {
+    let terminals = list.get("terminals")?.as_array()?;
+    let facts = terminals
+        .iter()
+        .find(|t| t.get("address").and_then(Value::as_str) == Some(address))?;
+    let pid = facts
+        .pointer("/foreground/pid")
+        .and_then(Value::as_u64)
+        .and_then(|pid| u32::try_from(pid).ok());
+    let children = terminals
+        .iter()
+        .filter(|t| t.get("parent").and_then(Value::as_str) == Some(address))
+        .filter(|t| t.get("state").and_then(Value::as_str) == Some("live"))
+        .filter_map(|t| agent_in(list, t.get("address")?.as_str()?, resume))
+        .collect();
+    Some(Agent {
+        name: facts
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or(address)
+            .to_owned(),
+        app: facts
+            .pointer("/status/app")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        cwd: cwd_of(facts)?,
+        pid,
+        reported: pid
+            .and_then(|pid| resume(address, pid))
+            .map(Reported::Resume),
+        children,
+    })
+}
 
 /// The Herdr app's side of `host::HostOps`.
 pub struct App;
@@ -179,14 +221,16 @@ impl Herdr for AppHost {
             .collect())
     }
 
+    /// herdr-core serves `hc read` from its own scrollback, so there is no
+    /// scroll depth to clamp.
     fn pane_snapshot(&mut self, pane: &str) -> Result<PaneSnapshot> {
-        // The agent's session log is found from its program and folder
-        // (`session`); herdr-core serves `hc read` from its own scrollback, so
-        // there is no scroll depth to clamp.
-        let facts = terminal(pane)?;
+        let list = list_terminals()?;
+        let agent = agent_in(&list, pane, &|address, pid| {
+            super::resume::argv(address, pid)
+        })
+        .with_context(|| format!("terminal {pane} has no folder"))?;
         Ok(PaneSnapshot {
-            cwd: cwd_of(&facts).with_context(|| format!("terminal {pane} has no folder"))?,
-            agent_session: super::session::find(&facts),
+            agent,
             scroll: None,
         })
     }

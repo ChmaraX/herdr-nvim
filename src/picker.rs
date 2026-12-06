@@ -32,8 +32,8 @@ use crossterm::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::agentfiles::rows::{Candidate, Kind};
 use crate::bridge::Gathered;
-use crate::candidates::Candidate;
 use crate::fff::{FffHit, FffIndex};
 
 /// Environment variable holding the path to the handoff JSON file.
@@ -216,7 +216,7 @@ pub fn default_view(cands: &[Candidate]) -> Vec<FilterMatch> {
     cands
         .iter()
         .enumerate()
-        .filter(|(_, c)| c.session)
+        .filter(|(_, c)| c.listed())
         .map(|(index, _)| FilterMatch {
             index,
             score: 0,
@@ -235,7 +235,7 @@ pub fn session_tier_matches(
     let mut matches: Vec<FilterMatch> = displays
         .iter()
         .enumerate()
-        .filter(|(index, _)| cands[*index].session)
+        .filter(|(index, _)| cands[*index].listed())
         .filter_map(|(index, display)| {
             fuzzy_match(display, query).map(|(score, highlights)| FilterMatch {
                 index,
@@ -320,15 +320,7 @@ pub fn adopt_fff_hits(
             continue;
         }
         displays.push(display(&hit.path));
-        cands.push(Candidate {
-            path: hit.path.clone(),
-            line: None,
-            is_edit: false,
-            newly_created: false,
-            session: false,
-            touched_unix: None,
-            diff_stat: None,
-        });
+        cands.push(Candidate::repo(hit.path.clone()));
     }
 }
 
@@ -387,8 +379,13 @@ pub fn picker_cmd() -> Result<()> {
     let agent = handoff.agent.clone();
     let scan_lines = config.picker.scan_lines;
     std::thread::spawn(move || {
-        let gathered = crate::bridge::gather(&mut *crate::host::ops().herdr(), &agent, scan_lines);
-        let _ = tx.send(gathered.map_err(|error| format!("{error:#}")));
+        let mut herdr = crate::host::ops().herdr();
+        let gathered = crate::bridge::gather(&mut *herdr, &agent, scan_lines, &mut |g| {
+            let _ = tx.send(Ok(g));
+        });
+        if let Err(error) = gathered {
+            let _ = tx.send(Err(format!("{error:#}")));
+        }
     });
     if let Some((chosen, candidates)) = run_overlay(
         gathering,
@@ -433,7 +430,8 @@ impl Drop for TerminalGuard {
 
 /// What the picker knows of the agent's files.
 enum Gathering {
-    /// Still gathering: typing searches the repo (fff) meanwhile.
+    /// Still gathering: typing searches the repo (fff) meanwhile. The
+    /// agent's rows may show already, git's follow.
     Loading(Receiver<Result<Gathered, String>>),
     Done,
     /// Gathering found nothing, or failed: why, shown in the count's place.
@@ -460,6 +458,8 @@ fn run_overlay(
     let display = |path: &str| display_path(path, cwd, home);
     let mut displays: Vec<String> = Vec::new();
     let mut session_total = 0;
+    // How the agent's log was found, when it was a guess.
+    let mut note: Option<String> = None;
     let mut state = Gathering::Loading(gathering);
 
     let _guard = TerminalGuard::enter()?;
@@ -474,9 +474,12 @@ fn run_overlay(
                     // gather (`list_repo_files`) with their facts.
                     cands = gathered.candidates;
                     displays = cands.iter().map(|c| display(&c.path)).collect();
-                    session_total = cands.iter().filter(|c| c.session).count();
-                    if cands.is_empty() {
-                        Gathering::Empty(NOTHING_TO_PICK.to_owned())
+                    session_total = cands.iter().filter(|c| c.listed()).count();
+                    note = gathered.note;
+                    if gathered.partial {
+                        Gathering::Loading(rx)
+                    } else if session_total == 0 {
+                        Gathering::Empty(note.take().unwrap_or_else(|| NOTHING_TO_PICK.to_owned()))
                     } else {
                         Gathering::Done
                     }
@@ -505,8 +508,9 @@ fn run_overlay(
             (None, false) => session_tier_matches(&cands, &displays, text),
         };
         let status = match &state {
-            Gathering::Loading(_) => Some("loading agent files…"),
+            Gathering::Loading(_) if session_total == 0 => Some("loading agent files…"),
             Gathering::Empty(why) if text.is_empty() => Some(why.as_str()),
+            _ if text.is_empty() => note.as_deref(),
             _ => None,
         };
         let shown = visible_count(matches.len(), text, max_files);
@@ -850,9 +854,34 @@ fn draw_candidate(
     // Region after the 2-column bar, shared by path + right-aligned metadata.
     let region = width.saturating_sub(2);
 
-    // Build the right-hand metadata cluster.
+    // Build the right-hand metadata cluster: who (a sub-agent), what
+    // (`new`, `+N -M`, `git`), when.
     let mut segs: Vec<Seg> = Vec::new();
-    if let Some((added, removed)) = cand.diff_stat {
+    let gap = |segs: &mut Vec<Seg>| {
+        if !segs.is_empty() {
+            segs.push(Seg {
+                text: "  ".to_owned(),
+                color: None,
+                dim: false,
+            });
+        }
+    };
+    if let Some(by) = &cand.by {
+        segs.push(Seg {
+            text: format!("↳{by}"),
+            color: None,
+            dim: true,
+        });
+    }
+    if cand.kind == Kind::Created {
+        gap(&mut segs);
+        segs.push(Seg {
+            text: "new".to_owned(),
+            color: Some(AMBER),
+            dim: false,
+        });
+    } else if let Some((added, removed)) = cand.diff_stat {
+        gap(&mut segs);
         segs.push(Seg {
             text: format!("+{added}"),
             color: Some(Color::Green),
@@ -868,21 +897,17 @@ fn draw_candidate(
             color: Some(Color::Red),
             dim: false,
         });
-    } else if cand.newly_created {
+    }
+    if cand.kind == Kind::Git {
+        gap(&mut segs);
         segs.push(Seg {
-            text: "new".to_owned(),
-            color: Some(AMBER),
-            dim: false,
+            text: "git".to_owned(),
+            color: None,
+            dim: true,
         });
     }
     if let Some(ts) = cand.touched_unix {
-        if !segs.is_empty() {
-            segs.push(Seg {
-                text: "  ".to_owned(),
-                color: None,
-                dim: false,
-            });
-        }
+        gap(&mut segs);
         segs.push(Seg {
             text: fmt_age(now, ts),
             color: None,
@@ -893,7 +918,12 @@ fn draw_candidate(
 
     // Path gets whatever the cluster doesn't need, minus a one-column gap.
     let path_budget = region.saturating_sub(cluster_w + 1).max(1);
+    // A change the agent made and git no longer shows: dimmed.
+    if cand.kind == Kind::Undone {
+        queue!(out, SetAttribute(Attribute::Dim)).context("undone dim")?;
+    }
     let path_w = draw_path(out, display, &m.highlights, selected, path_budget)?;
+    queue!(out, SetAttribute(Attribute::Reset)).context("undone reset")?;
 
     // Fill the gap so the cluster sits flush right, then draw it.
     let gap = region.saturating_sub(path_w + cluster_w);
@@ -1012,21 +1042,13 @@ mod tests {
 
     fn cand(path: &str) -> Candidate {
         Candidate {
-            path: path.into(),
-            line: None,
-            is_edit: false,
-            newly_created: false,
-            session: true,
-            touched_unix: None,
-            diff_stat: None,
+            kind: Kind::Read,
+            ..Candidate::repo(path.into())
         }
     }
 
     fn repo_cand(path: &str) -> Candidate {
-        Candidate {
-            session: false,
-            ..cand(path)
-        }
+        Candidate::repo(path.into())
     }
 
     fn displays_of(cands: &[Candidate], cwd: &str) -> Vec<String> {

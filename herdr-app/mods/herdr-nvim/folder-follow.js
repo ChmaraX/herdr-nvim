@@ -19,6 +19,7 @@ const worksIn = (p) => Boolean(p?.terminal && !p.terminal.includes("/") && (p.pr
 export class FolderFollow {
   constructor() {
     this.used = new Map(); // tab id -> the terminal of the pane last worked in
+    this.agents = new Map(); // tab id -> the terminal of the agent focused last (cmd-o's)
     this.shown = null; // the tab Files shows
     this.sent = null; // "terminal|folder" last sent for it
     this.due = null; // the same, while it settles
@@ -28,7 +29,17 @@ export class FolderFollow {
   // Each look, even while the controller is busy: the pane focused now.
   saw(f) {
     const p = f?.pane && panes().find((x) => x.pane === f.pane);
-    if (worksIn(p) && ownPanes(f.tab).some((x) => x.pane === p.pane)) this.used.set(f.tab, p.terminal);
+    if (!worksIn(p) || !ownPanes(f.tab).some((x) => x.pane === p.pane)) return;
+    this.used.set(f.tab, p.terminal);
+    if (p.program?.agent) this.agents.set(f.tab, p.terminal);
+  }
+
+  // The agent cmd-o lists the files of: the focused one, else the one of the
+  // tab focused last (while nvim, the tree or a mod pane is focused). Null
+  // without one: herdr-nvim then takes the tab's agent.
+  agentOf(tab) {
+    const last = this.agents.get(tab);
+    return last && ownPanes(tab).some((p) => p.terminal === last) ? last : null;
   }
 
   // The pane the tab follows (the one worked in last, else its first agent
@@ -66,6 +77,6 @@ export class FolderFollow {
   }
 
   forget(known) {
-    for (const tab of this.used.keys()) if (!known.has(tab)) this.used.delete(tab);
+    for (const map of [this.used, this.agents]) for (const tab of map.keys()) if (!known.has(tab)) map.delete(tab);
   }
 }

@@ -87,7 +87,7 @@ export class Sync {
         // names its tab and may be for any (`open --tab` of an image).
         const [verb, tab] = command.split(":");
         if (tab && verb !== "swap" && focused()?.tab !== tab) continue;
-        if (verb === "pick") pick(place());
+        if (verb === "pick") pick(this.pickPlace());
         else if (verb === "swap") await this.startSwap(tab, decodeURIComponent(command.split(":").slice(2).join(":")), cx);
         else if (verb === "reveal") await this.reveal(cx);
         else if (verb === "toggle") await this.toggleTree(cx);
@@ -137,6 +137,16 @@ export class Sync {
       t.expect = null;
     }
     return seen.length > 0 || Boolean(preview);
+  }
+
+  // cmd-o's tab, with the agent to list as its terminal: the focused pane's
+  // when it is an agent, else the tab's agent focused last (its folder is
+  // then looked up, not the focused pane's).
+  pickPlace() {
+    const at = place();
+    const p = at && panes().find((x) => x.pane === focused()?.pane);
+    const agent = at && !p?.program?.agent && this.folder.agentOf(at.tab);
+    return agent ? { ...at, terminal: agent, cwd: null } : at;
   }
 
   // Each render: what the tab looks like now, what that change asks for
