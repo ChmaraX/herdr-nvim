@@ -79,7 +79,9 @@ and keeps the Neovim it downloaded (it says where).
 ## How it behaves
 
 - **Files = `cmd-e`.** In a tab without them, both open: the panel, and the
-  tab's nvim pane with the keyboard. Pressed again, both close. Closing never
+  tab's nvim pane with the keyboard. Pressed again, both close. With
+  another pane zoomed over nvim, `cmd-e` ends the zoom and shows nvim with
+  the keyboard instead, and the panel; nothing closes. Closing never
   stops the tab's nvim, and its screen is only put away: Files again shows it
   as it was, at once (about 30 ms), with the same buffers, cursor and
   language servers. The first open in a tab, or one in a tab with several
