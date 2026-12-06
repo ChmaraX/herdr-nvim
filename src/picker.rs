@@ -377,10 +377,10 @@ pub fn picker_cmd() -> Result<()> {
     // joined: the process exits with the picker, whatever it is doing.
     let (tx, gathering) = std::sync::mpsc::channel();
     let agent = handoff.agent.clone();
-    let scan_lines = config.picker.scan_lines;
+    let picker = config.picker.clone();
     std::thread::spawn(move || {
         let mut herdr = crate::host::ops().herdr();
-        let gathered = crate::bridge::gather(&mut *herdr, &agent, scan_lines, &mut |g| {
+        let gathered = crate::bridge::gather(&mut *herdr, &agent, &picker, &mut |g| {
             let _ = tx.send(Ok(g));
         });
         if let Err(error) = gathered {

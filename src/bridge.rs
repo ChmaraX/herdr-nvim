@@ -127,7 +127,7 @@ fn start_pick() -> Result<()> {
 
     if crate::argv::args().any(|arg| arg == "--list") {
         let started = std::time::Instant::now();
-        gather(&mut *herdr, &target, config.picker.scan_lines, &mut |g| {
+        gather(&mut *herdr, &target, &config.picker, &mut |g| {
             println!(
                 "{}",
                 serde_json::json!({"agent": target, "log": g.log, "note": g.note,
@@ -171,7 +171,7 @@ pub(crate) struct Gathered {
 pub(crate) fn gather(
     herdr: &mut dyn Herdr,
     pane: &str,
-    scan_lines: u32,
+    picker: &config::Picker,
     send: &mut dyn FnMut(Gathered),
 ) -> Result<()> {
     let snapshot = herdr.pane_snapshot(pane)?;
@@ -185,7 +185,7 @@ pub(crate) fn gather(
     let screen = if mined.has_log {
         Vec::new()
     } else {
-        let lines = effective_scan_lines(scan_lines, snapshot.scroll);
+        let lines = effective_scan_lines(picker.scan_lines, snapshot.scroll);
         let text = herdr.read_pane(pane, lines).unwrap_or_default();
         screen_paths(&text, &cwd)
     };
@@ -215,7 +215,7 @@ pub(crate) fn gather(
     }
     let mut candidates = list(git.as_ref());
     if let Some(git) = &git {
-        open_at_first_change(&mut candidates, &git.toplevel);
+        open_at_first_change(&mut candidates, picker.max_files as usize, &git.toplevel);
     }
     send(gathered(candidates, false));
     Ok(())
@@ -234,12 +234,14 @@ fn git_facts(cwd: &Path) -> Option<rows::Git> {
     })
 }
 
-/// Changed rows open at their first changed line (one `git diff -U0` for the
-/// listed ones).
-fn open_at_first_change(candidates: &mut [Candidate], toplevel: &Path) {
+/// Changed rows open at their first changed line: one `git diff -U0` for the
+/// `shown` rows the list shows (a repo can have thousands of changes).
+fn open_at_first_change(candidates: &mut [Candidate], shown: usize, toplevel: &Path) {
     let changed: Vec<&str> = candidates
         .iter()
-        .filter(|c| c.listed() && c.line.is_none() && c.diff_stat.is_some())
+        .filter(|c| c.listed())
+        .take(shown)
+        .filter(|c| c.line.is_none() && c.diff_stat.is_some())
         .map(|c| c.path.as_str())
         .collect();
     if changed.is_empty() {
@@ -736,7 +738,10 @@ mod tests {
             ..MockHerdr::default()
         };
         let mut last = None;
-        gather(&mut h, "w1:p1", 100, &mut |g| last = Some(g)).unwrap();
+        gather(&mut h, "w1:p1", &config::Picker::default(), &mut |g| {
+            last = Some(g)
+        })
+        .unwrap();
         let last = last.unwrap();
         assert!(!last.partial);
         last.candidates

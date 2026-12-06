@@ -170,7 +170,7 @@ fn default_nvim_bin() -> String {
     "nvim".to_owned()
 }
 
-#[derive(Deserialize, PartialEq, Eq, Debug)]
+#[derive(Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct Picker {
     #[serde(default = "default_scan_lines")]
     pub scan_lines: u32,
