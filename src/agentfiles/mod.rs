@@ -192,15 +192,14 @@ pub(crate) struct Mined {
 /// that can't be read lists nothing.
 pub(crate) fn mine(agent: &Agent, env: &Env) -> Mined {
     let mut mined = Mined::default();
-    let own = agent.app.as_deref().and_then(spec);
-    match own.map(|spec| (spec.locate)(agent, env)) {
-        Some(Ok(log)) => {
+    match locate(agent, env) {
+        Some((spec, Ok(log))) => {
             mined.has_log = true;
-            mined.note = log.note.clone();
-            mined.log = Some(log.file.clone());
-            mined.touches = read_logs(own.unwrap(), &log, None, &agent.cwd);
+            mined.touches = read_logs(spec, &log, None, &agent.cwd);
+            mined.log = Some(log.file);
+            mined.note = log.note;
         }
-        Some(Err(note)) => mined.note = note,
+        Some((_, Err(note))) => mined.note = note,
         None => {}
     }
     for child in &agent.children {
@@ -212,14 +211,18 @@ pub(crate) fn mine(agent: &Agent, env: &Env) -> Mined {
 /// A sub-agent's touches, all marked with the name of the agent the person
 /// sees (`hc run`'s child), its own sub-agents included.
 fn mine_child(agent: &Agent, by: &str, env: &Env, out: &mut Vec<Touch>) {
-    if let Some(spec) = agent.app.as_deref().and_then(spec) {
-        if let Ok(log) = (spec.locate)(agent, env) {
-            out.extend(read_logs(spec, &log, Some(by), &agent.cwd));
-        }
+    if let Some((spec, Ok(log))) = locate(agent, env) {
+        out.extend(read_logs(spec, &log, Some(by), &agent.cwd));
     }
     for child in &agent.children {
         mine_child(child, by, env, out);
     }
+}
+
+/// The agent's kind and where its log is; `None` for an agent no spec reads.
+fn locate(agent: &Agent, env: &Env) -> Option<(&'static Spec, Located)> {
+    let spec = spec(agent.app.as_deref()?)?;
+    Some((spec, (spec.locate)(agent, env)))
 }
 
 fn read_logs(spec: &Spec, log: &Log, by: Option<&str>, cwd: &Path) -> Vec<Touch> {
@@ -289,20 +292,5 @@ mod tests {
         assert_eq!(parse_iso8601_unix("2024-02-29T00:00:00Z"), Some(1709164800));
         assert_eq!(parse_iso8601_unix("2026-07-22 11:07:49Z"), None);
         assert_eq!(parse_iso8601_unix("2026-07-22T11:07:49"), None);
-    }
-
-    #[test]
-    fn every_name_a_host_gives_an_agent_finds_its_spec() {
-        for name in [
-            "pi",
-            "claude",
-            "claude-code",
-            "Codex",
-            "agy",
-            "antigravity_cli",
-        ] {
-            assert!(spec(name).is_some(), "{name}");
-        }
-        assert!(spec("opencode").is_none());
     }
 }

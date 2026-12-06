@@ -12,11 +12,13 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-/// The resume command the process `pid` reported in terminal `address`, if
-/// it still runs as that terminal's foreground program.
-pub(crate) fn argv(address: &str, pid: u32) -> Option<Vec<String>> {
-    let text = std::fs::read_to_string(state_file()?).ok()?;
-    argv_in(&serde_json::from_str(&text).ok()?, address, pid)
+/// herdr-core's state, read once for a lookup of several terminals; `Null`
+/// when it can't be read.
+pub(crate) fn state() -> Value {
+    state_file()
+        .and_then(|file| std::fs::read_to_string(file).ok())
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
 }
 
 /// `$XDG_STATE_HOME/herdr-core/$HC_SESSION/terminals.json` (the state folder
@@ -39,8 +41,9 @@ fn state_file() -> Option<PathBuf> {
     )
 }
 
-/// Pure: the command in herdr-core's state for `address`, reported by `pid`.
-fn argv_in(state: &Value, address: &str, pid: u32) -> Option<Vec<String>> {
+/// Pure: the resume command the process `pid` reported in terminal
+/// `address`, from herdr-core's `state`.
+pub(crate) fn argv(state: &Value, address: &str, pid: u32) -> Option<Vec<String>> {
     let terminal = state
         .get("terminals")?
         .as_object()?
@@ -77,18 +80,18 @@ mod tests {
                     "reported_cwd": "/r", "owner_cwd": "/r", "gone_since": null}}}},
             "foreground": {"pid": 87799, "name": "node"}}}});
         assert_eq!(
-            argv_in(&state, "t37r", 87799),
+            argv(&state, "t37r", 87799),
             Some(vec![
                 "pi".into(),
                 "--session".into(),
                 "01a2484d-5959".into()
             ])
         );
-        assert_eq!(argv_in(&state, "t37r", 1), None, "another process");
-        assert_eq!(argv_in(&state, "t1", 87799), None, "another terminal");
+        assert_eq!(argv(&state, "t37r", 1), None, "another process");
+        assert_eq!(argv(&state, "t1", 87799), None, "another terminal");
         let mut gone = state.clone();
         gone["terminals"]["962"]["resume"]["words"]["87799"]["record"]["gone_since"] = json!(5);
-        assert_eq!(argv_in(&gone, "t37r", 87799), None);
-        assert_eq!(argv_in(&json!({"terminals": []}), "t37r", 87799), None);
+        assert_eq!(argv(&gone, "t37r", 87799), None);
+        assert_eq!(argv(&json!({"terminals": []}), "t37r", 87799), None);
     }
 }

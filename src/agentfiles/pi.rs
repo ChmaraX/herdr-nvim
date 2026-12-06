@@ -398,29 +398,28 @@ mod tests {
         assert_eq!(slug("/Users/adamchmara"), "--Users-adamchmara--");
         assert_eq!(slug("C:\\work\\x"), "--C--work-x--");
     }
-}
 
-/// `HN_PI_LOG=<session> cargo test --release -- --ignored pi_read_speed --nocapture`:
-/// how long reading a real pi session takes (best of 5).
-#[cfg(test)]
-#[test]
-#[ignore]
-fn pi_read_speed() {
-    let file = std::env::var("HN_PI_LOG").expect("HN_PI_LOG=<a pi session file>");
-    let mut best = std::time::Duration::MAX;
-    let mut touches = Vec::new();
-    for _ in 0..5 {
-        let started = std::time::Instant::now();
-        let bytes = std::fs::read(&file).unwrap();
-        touches = read(&bytes);
-        best = best.min(started.elapsed());
+    /// `HN_PI_LOG=<session> cargo test --release -- --ignored pi_read_speed --nocapture`:
+    /// how long reading a real pi session takes (best of 5).
+    #[test]
+    #[ignore]
+    fn pi_read_speed() {
+        let file = std::env::var("HN_PI_LOG").expect("HN_PI_LOG=<a pi session file>");
+        let mut best = std::time::Duration::MAX;
+        let mut touches = Vec::new();
+        for _ in 0..5 {
+            let started = std::time::Instant::now();
+            let bytes = std::fs::read(&file).unwrap();
+            touches = read(&bytes);
+            best = best.min(started.elapsed());
+        }
+        let unique: std::collections::HashSet<_> = touches.iter().map(|t| &t.path).collect();
+        println!(
+            "pi read: {:.1} ms, {} touches, {} files ({:.1} MB)",
+            best.as_secs_f64() * 1e3,
+            touches.len(),
+            unique.len(),
+            std::fs::metadata(&file).unwrap().len() as f64 / 1e6
+        );
     }
-    let unique: std::collections::HashSet<_> = touches.iter().map(|t| &t.path).collect();
-    println!(
-        "pi read: {:.1} ms, {} touches, {} files ({:.1} MB)",
-        best.as_secs_f64() * 1e3,
-        touches.len(),
-        unique.len(),
-        std::fs::metadata(&file).unwrap().len() as f64 / 1e6
-    );
 }

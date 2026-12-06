@@ -123,6 +123,10 @@ pub(crate) fn rows(input: Input) -> Vec<Candidate> {
         for row in &mut out {
             let in_repo = std::path::Path::new(&row.path).starts_with(&git.toplevel);
             let changed = git.changed.contains(&row.path);
+            // A write over a file git already had: an edit, not a new file.
+            if row.kind == Kind::Created && git.stats.contains_key(&row.path) {
+                row.kind = Kind::Edited;
+            }
             if row.kind == Kind::Edited && in_repo && !changed && !git.committed.contains(&row.path)
             {
                 row.kind = Kind::Undone;
@@ -220,6 +224,7 @@ mod tests {
             touch("/home/notes.md", Op::Edit, 9, None),
             touch("/r/read.rs", Op::Read, 10, Some("helper")),
             touch("/r/gone.rs", Op::Edit, 11, None),
+            touch("/r/overwritten.rs", Op::Write, 12, None),
         ];
         let git = Git {
             toplevel: "/r".into(),
@@ -229,6 +234,7 @@ mod tests {
                 "/r/sub.rs",
                 "/r/mine.rs",
                 "/r/read.rs",
+                "/r/overwritten.rs",
             ]
             .map(String::from)
             .into(),
@@ -237,6 +243,7 @@ mod tests {
                 ("/r/lib.rs".to_owned(), (3, 1)),
                 ("/r/mine.rs".to_owned(), (1, 0)),
                 ("/r/read.rs".to_owned(), (2, 2)),
+                ("/r/overwritten.rs".to_owned(), (5, 4)),
             ]
             .into(),
             files: ["/r/lib.rs", "/r/other.rs"].map(String::from).into(),
@@ -256,6 +263,7 @@ mod tests {
             view(&rows),
             [
                 ("/r/new.rs", Kind::Created, None),
+                ("/r/overwritten.rs", Kind::Edited, None),
                 ("/home/notes.md", Kind::Edited, None),
                 ("/r/sub.rs", Kind::Edited, Some("helper")),
                 ("/r/lib.rs", Kind::Edited, None),

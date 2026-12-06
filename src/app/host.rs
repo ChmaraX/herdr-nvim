@@ -25,7 +25,7 @@ use super::{doc, rpc, tab_id};
 pub struct AppHost;
 
 /// Pure: the facts of terminal `address` from `terminal.list`, with the
-/// agents it started (`parent`), theirs too. `resume` reads the command a
+/// agents it started (`parent`), theirs too. `resume` gives the command a
 /// terminal's program reported (`resume::argv`).
 pub(crate) fn agent_in(
     list: &Value,
@@ -224,9 +224,9 @@ impl Herdr for AppHost {
     /// herdr-core serves `hc read` from its own scrollback, so there is no
     /// scroll depth to clamp.
     fn pane_snapshot(&mut self, pane: &str) -> Result<PaneSnapshot> {
-        let list = list_terminals()?;
+        let (list, state) = (list_terminals()?, super::resume::state());
         let agent = agent_in(&list, pane, &|address, pid| {
-            super::resume::argv(address, pid)
+            super::resume::argv(&state, address, pid)
         })
         .with_context(|| format!("terminal {pane} has no folder"))?;
         Ok(PaneSnapshot {
@@ -261,6 +261,51 @@ mod tests {
                 focused: false,
             }]
         );
+    }
+
+    /// `terminal.list` as herdr-core 0.1.23 lists an agent, the helper it
+    /// started with `hc run` (and the helper's own helper), a finished
+    /// helper and another tab's agent.
+    #[test]
+    fn an_agents_facts_hold_the_agents_it_started() {
+        let list = json!({"terminals": [
+            {"address": "t1", "state": "live", "name": null, "parent": null, "cwd": "/r",
+             "status": {"app": "pi"}, "foreground": {"pid": 11, "cwd": "/r/sub"}},
+            {"address": "t2", "state": "live", "name": "helper", "parent": "t1", "cwd": "/r",
+             "status": {"app": "claude-code"}, "foreground": {"pid": 22, "cwd": "/r"}},
+            {"address": "t3", "state": "live", "name": null, "parent": "t2", "cwd": "/r",
+             "status": {"app": "pi"}, "foreground": {"pid": 33, "cwd": "/r"}},
+            {"address": "t4", "state": "finished", "name": "done", "parent": "t1", "cwd": "/r"},
+            {"address": "t5", "state": "live", "name": null, "parent": null, "cwd": "/r",
+             "status": {"app": "pi"}, "foreground": {"pid": 55, "cwd": "/r"}}
+        ]});
+        let resume = |address: &str, pid: u32| {
+            (address == "t1" && pid == 11)
+                .then(|| vec!["pi".to_owned(), "--session".to_owned(), "s1".to_owned()])
+        };
+        let agent = agent_in(&list, "t1", &resume).unwrap();
+        assert_eq!(agent.app.as_deref(), Some("pi"));
+        assert_eq!(agent.cwd, PathBuf::from("/r/sub"));
+        assert_eq!(agent.pid, Some(11));
+        assert_eq!(
+            agent.reported,
+            Some(Reported::Resume(vec![
+                "pi".into(),
+                "--session".into(),
+                "s1".into()
+            ]))
+        );
+        let helpers: Vec<(&str, Option<&str>, usize)> = agent
+            .children
+            .iter()
+            .map(|c| (c.name.as_str(), c.app.as_deref(), c.children.len()))
+            .collect();
+        assert_eq!(helpers, [("helper", Some("claude-code"), 1)]);
+        assert_eq!(
+            agent.children[0].children[0].name, "t3",
+            "unnamed: its address"
+        );
+        assert_eq!(agent_in(&list, "t9", &resume), None);
     }
 
     #[test]
