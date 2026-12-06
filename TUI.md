@@ -21,7 +21,7 @@ https://github.com/user-attachments/assets/9a6092b4-6851-4e47-a4b7-d09fda1f5121
   left half, and nvim takes the right. Toggle it off, and herdr restores the
   original layout. Each tab keeps its own persistent nvim, so buffers, cursor,
   and pending annotations survive the toggle.
-- **Fuzzy file picker.** It opens on the files your agent touched recently
+- **Fuzzy file picker.** It opens on the files your agent and its sub-agents worked on
   (newest first, with diff stats). Type to fuzzy-search the whole repo. `⏎`
   opens the file in the sidebar at the right line.
 - **Code annotations you send to the agent.** Comment lines or a selection
@@ -90,6 +90,10 @@ description = "open file from agent output"
 daemon that survives the toggle. Two tabs can show two different files in two
 sidebars. When you close and reopen a sidebar, it loses nothing.
 
+It first opens at half the tab. Resize it like any herdr pane, and it reopens
+at the size it had when you last closed one with `prefix+e` (as a share of
+the tab, the same in every tab, between 10% and 90%).
+
 A daemon lives as long as its tab. Closing the tab (or its whole workspace)
 stops that nvim right away, along with its LSP servers; unsaved buffers in it
 are discarded. Daemons survive a herdr restart, so restored tabs reattach to
@@ -138,11 +142,15 @@ The next toggle in that tab starts a fresh nvim.
 
 `prefix+o` pops a fuzzy file picker. It has two modes:
 
-- **Default view (no query):** the files touched this session, newest first.
-  It mines edits from the agent's session log and adds uncommitted git
-  changes. For agents that herdr does not track, it scrapes recent pane
-  output instead. The cursor starts on the newest file, so `⏎` opens it with
-  no typing.
+- **Default view (no query):** the files the agent and its sub-agents
+  worked on. They come from the session herdr's integration reports for the
+  pane (`agent_session`: pi, Claude Code, Codex, Antigravity), read for the
+  calls that worked: created (`new`), edited (`+N -M`, opening at the first
+  changed line), edited and changed back (dimmed), read. Then, under `git`,
+  changes no agent's log names. Claude Code's sub-agents are marked
+  `↳name`. For agents with no session herdr knows, it lists the paths on
+  the pane's screen instead. The cursor starts on the first row, so `⏎`
+  opens it with no typing.
 - **Typing:** fuzzy matches across the **whole repo**, ranked best first.
   This includes every file that `git ls-files` reports, and it honors
   `.gitignore`. The match is on the path and filename, not the file contents.
@@ -159,8 +167,10 @@ first and uses its own matcher regardless.
 Each row shows:
 
 - the path, relative to the agent's cwd
-- a `new` badge for files created this session
-- green/red `+N -M` diff stats for uncommitted edits
+- `↳name` for a sub-agent's file
+- a `new` badge for files the agent created
+- green/red `+N -M` diff stats for uncommitted changes
+- `git` for a change no agent's log names
 - a relative touched-age (`2m`, `3h`)
 
 If you start the picker from a non-agent pane (for example, the sidebar
@@ -253,6 +263,11 @@ launch `nvim` with — e.g. a distro or your own config directory), set
 run that configuration too. Without it the sidebar is vanilla nvim. The daemon
 still injects this plugin's lua over runtimepath after your config loads
 (VimEnter fallback), so annotations work under any appname.
+
+Colors: the sidebar's nvim has no terminal of its own, so it does what nvim does
+for one: if `$COLORTERM` is `truecolor` or `24bit`, it turns on `termguicolors`
+before your config loads (`set notermguicolors` in your config still wins).
+A tab's nvim keeps its setting until you restart it: `herdr-nvim daemons stop <tab>`.
 
 ## Troubleshooting
 

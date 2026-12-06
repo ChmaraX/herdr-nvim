@@ -339,7 +339,8 @@ fn read_processes() -> Result<HashMap<u32, Proc>> {
 }
 
 /// Windows: one PowerShell `Get-CimInstance Win32_Process` call (slow-ish,
-/// ~1s, but only run by this manual command); working set stands in for RSS.
+/// ~1s: `herdr-nvim daemons`, and the app's `cmd-o` for an agent found by its
+/// process); working set stands in for RSS.
 #[cfg(windows)]
 fn read_processes() -> Result<HashMap<u32, Proc>> {
     let script = "$now = Get-Date; Get-CimInstance Win32_Process | ForEach-Object { \

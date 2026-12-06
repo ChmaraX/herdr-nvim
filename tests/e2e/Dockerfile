@@ -10,9 +10,12 @@
 #
 # Build contexts:
 #   .    = tests/e2e (this directory)
-#   src  = a herdr-nvim checkout (only Cargo.toml + Cargo.lock are read)
+#   src  = a herdr-nvim checkout (Cargo.toml + Cargo.lock, and herdr-app/e2e's
+#          lib.sh and probe.py for the app side)
 
 ARG RUST_IMAGE=rust:1-bookworm
+# The image a deps-overlay build stacks on (box up passes main's image).
+ARG DEPS_BASE=hnv-box:latest
 
 # ---------------------------------------------------------------- manifests
 # Normalize the root package version so a release bump does not invalidate
@@ -22,6 +25,24 @@ COPY --from=src Cargo.toml Cargo.lock /m/
 RUN sed -i '0,/^version = .*/s//version = "0.0.0"/' /m/Cargo.toml \
  && awk 'BEGIN{p=0} /^name = "herdr-nvim"$/{p=1; print; next} p==1 && /^version = /{print "version = \"0.0.0\""; p=0; next} {p=0; print}' /m/Cargo.lock > /m/Cargo.lock.n \
  && mv /m/Cargo.lock.n /m/Cargo.lock
+
+# ---------------------------------------------------------------- deps overlay (box up)
+# Built only with --target deps-overlay, when a worktree's Cargo.toml/Cargo.lock
+# differ from main's: main's whole image plus one layer that fetches and
+# precompiles that lockfile's crates the same way as the deps layer below.
+# /cargo-target already holds main's crates, so only the new or changed ones
+# compile. Nothing but the two manifests comes from the worktree.
+FROM ${DEPS_BASE} AS deps-overlay
+USER box
+COPY --from=manifests --chown=box:box /m/Cargo.toml /m/Cargo.lock /work/
+RUN cd /work && mkdir -p src examples \
+ && echo 'fn main() {}' > src/main.rs \
+ && for e in $(awk '/^\[\[example\]\]/{x=1;next} x&&/^name *=/{gsub(/[" ]/,"");sub(/name=/,"");print;x=0}' Cargo.toml); do cp src/main.rs "examples/$e.rs"; done \
+ && CARGO_NET_OFFLINE=false cargo fetch --locked \
+ && cargo build --release --locked --offline \
+ && rm -rf /cargo-target/release/herdr-nvim* /cargo-target/release/deps/herdr_nvim-* \
+           /cargo-target/release/.fingerprint/herdr-nvim-* \
+ && rm -rf /work/*
 
 # ---------------------------------------------------------------- base OS
 FROM ${RUST_IMAGE} AS base
@@ -95,12 +116,38 @@ RUN case "$TARGETARCH" in arm64) a=aarch64;; amd64) a=x86_64;; esac \
  && chmod +x /home/box/.local/bin/herdr && /home/box/.local/bin/herdr --version
 ENV PATH=/home/box/.local/bin:/opt/box/bin:$PATH
 
+# ---------------------------------------------------------------- the Herdr app (the app side)
+# The Herdr desktop app's Linux release and herdr-core, on a private virtual X
+# display (Xvfb, started by box-init). Xvfb + xdotool + python3-xlib: the
+# display and real X input (XTest). Mesa: software Vulkan/GL (the app renders
+# on the CPU). librsvg + imagemagick: the cursor drawn on the clip's frames.
+# herdr-core 0.1.23 or later: it hands a terminal's program the OSC 7577
+# token, so pi reports its session (cmd-o reads it).
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      xvfb xauth x11-utils xdotool python3 python3-xlib librsvg2-bin imagemagick \
+      mesa-vulkan-drivers libvulkan1 libegl1 libgl1-mesa-dri \
+      libxcb1 libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libfontconfig1 libfreetype6 \
+ && rm -rf /var/lib/apt/lists/*
+ARG HERDR_APP=0.1.18
+ARG HERDR_CORE=0.1.23
+RUN case "$TARGETARCH" in arm64) a=aarch64;; amd64) a=x86_64;; esac \
+ && mkdir -p /opt/herdr \
+ && curl -fsSL "https://releases.herdr.dev/app/${HERDR_APP}/herdr-app-linux-${a}.tar.gz" | tar xz -C /opt/herdr \
+ && curl -fsSL "https://releases.herdr.dev/core/${HERDR_CORE}/herdr-core-linux-${a}.tar.gz" | tar xz -C /opt/herdr \
+ && ln -s /opt/herdr/herdr-app/herdr-app /usr/local/bin/herdr-app \
+ && ln -s /opt/herdr/herdr-core /usr/local/bin/herdr-core && ln -s /opt/herdr/herdr-core /usr/local/bin/hc \
+ && herdr-app --version && hc --version
+USER box
+
 # rustfmt for `box typecheck` (CI's `cargo fmt --check`). Late, so adding it
 # reuses the slow layers above.
 RUN rustup component add rustfmt && cargo fmt --version
 
 # ---------------------------------------------------------------- box runtime
 COPY --chown=box:box image/ /opt/box/
+# The app side's readers, shared with the macOS run (bin/app sources them).
+COPY --from=src --chown=box:box herdr-app/e2e/lib.sh herdr-app/e2e/probe.py /opt/box/app/e2e/
 RUN /opt/box/bin/box-seed
 
 # ---------------------------------------------------------------- pi (LAST)

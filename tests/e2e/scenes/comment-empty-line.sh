@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# side: tui
 # Scene: in the sidebar, comment on a charwise selection that ends on an empty
 # line (#58, fixed in #59). With the bug, nvim shows "Invalid 'end_col'" and
 # the comment is lost; fixed, the lines get the comment's rail and callout.

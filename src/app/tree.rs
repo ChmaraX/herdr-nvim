@@ -29,16 +29,21 @@ pub fn fs_cmd() -> Result<()> {
     let request = args
         .first()
         .context("usage: herdr-nvim fs '<request JSON>' --ctx <tab>")?;
-    serde_json::from_str::<Value>(request).context("the request is not JSON")?;
+    let mut request: Value = serde_json::from_str(request).context("the request is not JSON")?;
     let ctx = sidebar::ctx(&cli::read_ctx(&args)?)?;
     let config = config::load();
     // A first request can start the tab's nvim: in the tab's folder, as the
     // pane does.
     let folder = sidebar::nvim_folder(&ctx);
+    // `follow`: the tab's folder becomes the one for the ctx's pane, by the
+    // same rule as for a start.
+    if request.get("op").and_then(Value::as_str) == Some("follow") {
+        request["path"] = json!(pathkey::canonical(&folder));
+    }
     let socket = daemon::ensure_daemon(&ctx.tab, &daemon::plugin_root()?, &config, &folder)?;
     let expr = format!(
         "luaeval(\"require('herdr-nvim.fs').run(_A)\", {})",
-        daemon::vim_string_literal(request)
+        daemon::vim_string_literal(&request.to_string())
     );
     let Some(out) = daemon::remote_expr_within(&socket, &expr, &config.sidebar, NVIM_WAIT) else {
         bail!("the tab's nvim did not answer (is it waiting at a prompt?)");
@@ -106,7 +111,7 @@ pub fn current_cmd() -> Result<()> {
         .then(|| std::fs::read_to_string(&watch).ok())
         .flatten()
         .and_then(|text| serde_json::from_str(&text).ok())
-        .filter(|state: &Value| state.get("cwd").is_some_and(Value::is_string))
+        .filter(|state: &Value| state.get("folder").is_some_and(Value::is_string))
         .or_else(|| {
             if !running {
                 return None;
@@ -115,7 +120,7 @@ pub fn current_cmd() -> Result<()> {
             let socket = daemon::registry::socket_path(&ctx.tab);
             let out = daemon::remote_expr_within(
                 &socket,
-                "json_encode({'file': expand('%:p'), 'cwd': getcwd()})",
+                "json_encode({'file': expand('%:p'), 'folder': get(g:, 'herdr_nvim_folder', '')})",
                 &config.sidebar,
                 Duration::from_secs(2),
             )?;
@@ -131,9 +136,9 @@ pub fn current_cmd() -> Result<()> {
             .filter(|path| path.exists())
     };
     let file = real("file").filter(|path| path.is_file());
-    // The tab's folder for the tree: where the tab's nvim works (`:pwd`), which
-    // doesn't move when another pane of the tab is focused or `cd`s.
-    let tab_root = real("cwd").unwrap_or_else(real_root);
+    // The tab's folder for the tree: the one the tab's nvim keeps
+    // (`fs.lua` `follow`), not its `:pwd`, which the person may move.
+    let tab_root = real("folder").unwrap_or_else(real_root);
     println!(
         "{}",
         json!({"file": file, "watch": watch, "tab_root": tab_root})

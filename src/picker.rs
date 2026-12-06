@@ -16,7 +16,8 @@
 
 use std::io::{self, Write};
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use crossterm::{
@@ -31,7 +32,8 @@ use crossterm::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::candidates::Candidate;
+use crate::agentfiles::rows::{Candidate, Kind};
+use crate::bridge::Gathered;
 use crate::fff::{FffHit, FffIndex};
 
 /// Environment variable holding the path to the handoff JSON file.
@@ -48,16 +50,21 @@ const AMBER: Color = Color::Rgb {
 /// Handoff document exchanged between the bridge and the picker overlay.
 #[derive(Serialize, Deserialize)]
 pub struct Handoff {
+    /// Empty when the picker starts: it gathers them from `agent` while it
+    /// shows, and writes them back with `chosen` on Enter.
     pub candidates: Vec<Candidate>,
     /// Index into `candidates`; written back by the picker on Enter.
     pub chosen: Option<usize>,
+    /// The agent pane the candidates come from.
+    pub agent: String,
     pub workspace: String,
     /// Tab the pick-file action was invoked from; the finisher opens/reuses the
     /// sidebar in this tab.
     pub tab: String,
     /// Pane focused when the action was invoked (used as the `Ctx` focused pane).
     pub focused_pane: String,
-    /// Pane's foreground cwd, so the picker can render smart/relative paths.
+    /// The agent pane's foreground cwd: the repo search's root, and what
+    /// paths are shown relative to.
     pub cwd: String,
     /// Max entries the default (empty-query) view shows, from
     /// `config.picker.max_files`.
@@ -209,7 +216,7 @@ pub fn default_view(cands: &[Candidate]) -> Vec<FilterMatch> {
     cands
         .iter()
         .enumerate()
-        .filter(|(_, c)| c.session)
+        .filter(|(_, c)| c.listed())
         .map(|(index, _)| FilterMatch {
             index,
             score: 0,
@@ -228,7 +235,7 @@ pub fn session_tier_matches(
     let mut matches: Vec<FilterMatch> = displays
         .iter()
         .enumerate()
-        .filter(|(index, _)| cands[*index].session)
+        .filter(|(index, _)| cands[*index].listed())
         .filter_map(|(index, display)| {
             fuzzy_match(display, query).map(|(score, highlights)| FilterMatch {
                 index,
@@ -297,6 +304,26 @@ pub fn compute_matches_fff(
     merge_fff_tier(cands, displays, session, fff.search(query))
 }
 
+/// Add each fff hit that is not a candidate yet as a plain repo file (not
+/// agent-touched), so it can be shown and picked by index. Only while the
+/// agent's files are still being gathered: the pool is empty then, and
+/// typing must still search the repo.
+pub fn adopt_fff_hits(
+    cands: &mut Vec<Candidate>,
+    displays: &mut Vec<String>,
+    display: &dyn Fn(&str) -> String,
+    hits: &[FffHit],
+) {
+    let known: std::collections::HashSet<String> = cands.iter().map(|c| c.path.clone()).collect();
+    for hit in hits {
+        if known.contains(&hit.path) {
+            continue;
+        }
+        displays.push(display(&hit.path));
+        cands.push(Candidate::repo(hit.path.clone()));
+    }
+}
+
 /// How many matches the view shows: capped to `max_files` when `query` is
 /// empty (the session default view), or every match once the user types. Pure,
 /// unit tested.
@@ -345,14 +372,30 @@ pub fn picker_cmd() -> Result<()> {
     if fff.is_none() {
         eprintln!("herdr-nvim: fff index failed to initialize; fuzzy fallback tier is empty");
     }
-    if let Some(chosen) = run_overlay(
-        &handoff.candidates,
+    // The slow part (the agent's session, git over the whole repo) runs
+    // while the picker already shows and takes typing. The thread is never
+    // joined: the process exits with the picker, whatever it is doing.
+    let (tx, gathering) = std::sync::mpsc::channel();
+    let agent = handoff.agent.clone();
+    let picker = config.picker.clone();
+    std::thread::spawn(move || {
+        let mut herdr = crate::host::ops().herdr();
+        let gathered = crate::bridge::gather(&mut *herdr, &agent, &picker, &mut |g| {
+            let _ = tx.send(Ok(g));
+        });
+        if let Err(error) = gathered {
+            let _ = tx.send(Err(format!("{error:#}")));
+        }
+    });
+    if let Some((chosen, candidates)) = run_overlay(
+        gathering,
         &handoff.cwd,
         home.as_deref(),
         handoff.max_files,
         now,
         fff.as_ref(),
     )? {
+        handoff.candidates = candidates;
         handoff.chosen = Some(chosen);
         let encoded = serde_json::to_string(&handoff)?;
         std::fs::write(&handoff_path, encoded)
@@ -385,37 +428,92 @@ impl Drop for TerminalGuard {
     }
 }
 
-/// Run the interactive overlay. Returns `Some(index)` into `cands` on Enter,
-/// or `None` if the user dismissed it (Esc/Ctrl-c) or there is nothing to pick.
+/// What the picker knows of the agent's files.
+enum Gathering {
+    /// Still gathering: typing searches the repo (fff) meanwhile. The
+    /// agent's rows may show already, git's follow.
+    Loading(Receiver<Result<Gathered, String>>),
+    Done,
+    /// Gathering found nothing, or failed: why, shown in the count's place.
+    Empty(String),
+}
+
+/// Why the picker has no agent files to list.
+const NOTHING_TO_PICK: &str =
+    "nothing yet: no session log, no git changes, no paths on the agent's screen";
+
+/// Run the interactive overlay while `gathering` delivers the candidates.
+/// Returns the chosen index and the candidates it indexes into on Enter, or
+/// `None` if the user dismissed it (Esc/Ctrl-c).
 fn run_overlay(
-    cands: &[Candidate],
+    gathering: Receiver<Result<Gathered, String>>,
     cwd: &str,
     home: Option<&str>,
     max_files: u32,
     now: u64,
     fff: Option<&FffIndex>,
-) -> Result<Option<usize>> {
-    if cands.is_empty() {
-        return Ok(None);
-    }
-    // Display paths depend only on cwd/home, not the query -- compute once.
-    let displays: Vec<String> = cands
-        .iter()
-        .map(|c| display_path(&c.path, cwd, home))
-        .collect();
-    let session_total = cands.iter().filter(|c| c.session).count();
+) -> Result<Option<(usize, Vec<Candidate>)>> {
+    let mut cands: Vec<Candidate> = Vec::new();
+    // Display paths depend only on cwd/home, not the query: one per candidate.
+    let display = |path: &str| display_path(path, cwd, home);
+    let mut displays: Vec<String> = Vec::new();
+    let mut session_total = 0;
+    // How the agent's log was found, when it was a guess.
+    let mut note: Option<String> = None;
+    let mut state = Gathering::Loading(gathering);
 
     let _guard = TerminalGuard::enter()?;
-    let mut query = String::new();
+    let mut query = QueryLine::default();
     let mut cursor = 0usize;
 
     loop {
-        let matches = match (fff, query.is_empty()) {
-            (_, true) => default_view(cands),
-            (Some(index), false) => compute_matches_fff(cands, &displays, &query, index),
-            (None, false) => session_tier_matches(cands, &displays, &query),
+        if let Gathering::Loading(rx) = std::mem::replace(&mut state, Gathering::Done) {
+            state = match rx.try_recv() {
+                Ok(Ok(gathered)) => {
+                    // Repo files adopted while loading are re-listed by the
+                    // gather (`list_repo_files`) with their facts.
+                    cands = gathered.candidates;
+                    displays = cands.iter().map(|c| display(&c.path)).collect();
+                    session_total = cands.iter().filter(|c| c.listed()).count();
+                    note = gathered.note;
+                    if gathered.partial {
+                        Gathering::Loading(rx)
+                    } else if session_total == 0 {
+                        Gathering::Empty(note.take().unwrap_or_else(|| NOTHING_TO_PICK.to_owned()))
+                    } else {
+                        Gathering::Done
+                    }
+                }
+                Ok(Err(error)) => Gathering::Empty(format!("agent files: {error}")),
+                Err(TryRecvError::Empty) => Gathering::Loading(rx),
+                Err(TryRecvError::Disconnected) => {
+                    Gathering::Empty("agent files: gathering stopped".to_owned())
+                }
+            };
+        }
+        let loading = matches!(state, Gathering::Loading(_));
+        let text = query.text.as_str();
+        let matches = match (fff, text.is_empty()) {
+            (_, true) => default_view(&cands),
+            (Some(index), false) => {
+                if loading {
+                    let hits = index.search(text);
+                    adopt_fff_hits(&mut cands, &mut displays, &display, &hits);
+                    let session = session_tier_matches(&cands, &displays, text);
+                    merge_fff_tier(&cands, &displays, session, hits)
+                } else {
+                    compute_matches_fff(&cands, &displays, text, index)
+                }
+            }
+            (None, false) => session_tier_matches(&cands, &displays, text),
         };
-        let shown = visible_count(matches.len(), &query, max_files);
+        let status = match &state {
+            Gathering::Loading(_) if session_total == 0 => Some("loading agent files…"),
+            Gathering::Empty(why) if text.is_empty() => Some(why.as_str()),
+            _ if text.is_empty() => note.as_deref(),
+            _ => None,
+        };
+        let shown = visible_count(matches.len(), text, max_files);
         let visible = &matches[..shown];
         if cursor >= visible.len() {
             cursor = visible.len().saturating_sub(1);
@@ -423,17 +521,21 @@ fn run_overlay(
         let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 20));
         let viewport = viewport_rows(rows);
         render(
-            cands,
+            &cands,
             &displays,
             visible,
             cursor,
             &query,
+            status,
             session_total,
             now,
             cols,
             rows,
         )?;
 
+        if loading && !event::poll(Duration::from_millis(40)).context("polling terminal")? {
+            continue;
+        }
         let Event::Key(key) = event::read().context("reading terminal event")? else {
             continue;
         };
@@ -444,37 +546,137 @@ fn run_overlay(
         let last = visible.len().saturating_sub(1);
         match key.code {
             KeyCode::Esc => return Ok(None),
-            KeyCode::Enter => return Ok(visible.get(cursor).map(|m| m.index)),
+            // Nothing under the cursor (still loading, or no match): Enter
+            // waits rather than closing the picker on nothing.
+            KeyCode::Enter => {
+                if let Some(chosen) = visible.get(cursor).map(|m| m.index) {
+                    return Ok(Some((chosen, cands)));
+                }
+            }
             KeyCode::Up => cursor = cursor.saturating_sub(1),
             KeyCode::Down => cursor = (cursor + 1).min(last),
             KeyCode::PageUp => cursor = cursor.saturating_sub(viewport),
             KeyCode::PageDown => cursor = (cursor + viewport).min(last),
             KeyCode::Home => cursor = 0,
             KeyCode::End => cursor = last,
-            KeyCode::Backspace => {
-                query.pop();
-                cursor = 0;
-            }
-            // Ctrl chords: navigation + editing that never reach the query, so
-            // every *printable* key below is free to be typed (no more `q`/`j`/
-            // `k` swallowed by nav).
+            // List chords are Ctrl chords, so every *printable* key is free to
+            // be typed (no `q`/`j`/`k` swallowed by nav).
             KeyCode::Char('c') if ctrl => return Ok(None),
             KeyCode::Char('p') if ctrl => cursor = cursor.saturating_sub(1),
             KeyCode::Char('n') if ctrl => cursor = (cursor + 1).min(last),
             KeyCode::Char('a') if ctrl => cursor = 0,
             KeyCode::Char('e') if ctrl => cursor = last,
-            KeyCode::Char('u') if ctrl => {
-                query.clear();
-                cursor = 0;
+            // Everything else edits the query; a new query starts at the top.
+            _ => {
+                if query.edit(key.code, key.modifiers) {
+                    cursor = 0;
+                }
             }
-            KeyCode::Char(_) if ctrl => {}
-            KeyCode::Char(c) => {
-                query.push(c);
-                cursor = 0;
-            }
-            _ => {}
         }
     }
+}
+
+/// The picker's query and its text caret (a character index, `<= len`).
+/// `cursor` in `run_overlay` is the highlighted list row, not this.
+#[derive(Default)]
+struct QueryLine {
+    text: String,
+    caret: usize,
+}
+
+impl QueryLine {
+    /// Apply one key to the query. Returns whether the text changed.
+    fn edit(&mut self, code: KeyCode, mods: KeyModifiers) -> bool {
+        let ctrl = mods.contains(KeyModifiers::CONTROL);
+        let alt = mods.contains(KeyModifiers::ALT);
+        let len = self.text.chars().count();
+        let caret = self.caret;
+        // The characters `from..to` to delete; the caret ends at `from`.
+        let (from, to) = match code {
+            KeyCode::Left if alt || ctrl => return self.go(word_left(&self.text, caret)),
+            KeyCode::Right if alt || ctrl => return self.go(word_right(&self.text, caret)),
+            KeyCode::Char('b') if alt => return self.go(word_left(&self.text, caret)),
+            KeyCode::Char('f') if alt => return self.go(word_right(&self.text, caret)),
+            KeyCode::Left => return self.go(caret.saturating_sub(1)),
+            KeyCode::Right => return self.go((caret + 1).min(len)),
+            KeyCode::Backspace if alt || ctrl => (word_left(&self.text, caret), caret),
+            KeyCode::Char('w') if ctrl => (word_left(&self.text, caret), caret),
+            // Ctrl+H is what terminals that send 0x08 for Backspace deliver.
+            KeyCode::Backspace => (caret.saturating_sub(1), caret),
+            KeyCode::Char('h') if ctrl => (caret.saturating_sub(1), caret),
+            KeyCode::Delete if alt || ctrl => (caret, word_right(&self.text, caret)),
+            KeyCode::Delete => (caret, (caret + 1).min(len)),
+            KeyCode::Char('u') if ctrl => (0, caret),
+            KeyCode::Char('k') if ctrl => (caret, len),
+            KeyCode::Char(c) if !ctrl => {
+                self.text.insert(byte_at(&self.text, caret), c);
+                self.caret += 1;
+                return true;
+            }
+            _ => return false,
+        };
+        remove_chars(&mut self.text, from, to);
+        self.caret = from;
+        from < to
+    }
+
+    /// Move the caret; the text is unchanged.
+    fn go(&mut self, caret: usize) -> bool {
+        self.caret = caret;
+        false
+    }
+
+    /// The text before the caret, the character under it (a space at the
+    /// end), and the text after it.
+    fn split(&self) -> (&str, char, &str) {
+        let (before, rest) = self.text.split_at(byte_at(&self.text, self.caret));
+        let mut chars = rest.chars();
+        let at = chars.next().unwrap_or(' ');
+        (before, at, chars.as_str())
+    }
+}
+
+/// The byte offset of the `chars`-th character of `s` (its length past the end).
+fn byte_at(s: &str, chars: usize) -> usize {
+    s.char_indices().nth(chars).map_or(s.len(), |(i, _)| i)
+}
+
+/// Remove the characters `from..to` (character indices) from `s`.
+fn remove_chars(s: &mut String, from: usize, to: usize) {
+    if from < to {
+        let (a, b) = (byte_at(s, from), byte_at(s, to));
+        s.replace_range(a..b, "");
+    }
+}
+
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Where Alt+Left goes from `caret`: the start of the word before it.
+fn word_left(s: &str, caret: usize) -> usize {
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = caret.min(chars.len());
+    while i > 0 && !is_word(chars[i - 1]) {
+        i -= 1;
+    }
+    while i > 0 && is_word(chars[i - 1]) {
+        i -= 1;
+    }
+    i
+}
+
+/// Where Alt+Right goes from `caret`: the end of the word after it.
+fn word_right(s: &str, caret: usize) -> usize {
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = caret.min(chars.len());
+    while i < chars.len() && !is_word(chars[i]) {
+        i += 1;
+    }
+    while i < chars.len() && is_word(chars[i]) {
+        i += 1;
+    }
+    i
 }
 
 /// Columns of blank inset on the left and right of the content, so it doesn't
@@ -531,7 +733,8 @@ fn render(
     displays: &[String],
     visible: &[FilterMatch],
     cursor: usize,
-    query: &str,
+    query: &QueryLine,
+    status: Option<&str>,
     session_total: usize,
     now: u64,
     cols: u16,
@@ -546,23 +749,32 @@ fn render(
 
     // Query line (row 1: one blank top-pad row above it), with a dim count
     // right-aligned.
-    let count = if query.is_empty() {
+    let count = if let Some(status) = status {
+        status.to_owned()
+    } else if query.text.is_empty() {
         format!("{session_total} files")
     } else {
         format!("{} matches", visible.len())
     };
-    let prompt = format!("› {query}");
+    let (before, at, after) = query.split();
     queue!(
         out,
         MoveTo(PAD_X, top_pad()),
         SetForegroundColor(AMBER),
         Print("› "),
         ResetColor,
-        Print(query)
+        Print(before),
+        SetAttribute(Attribute::Reverse),
+        Print(at),
+        SetAttribute(Attribute::Reset),
+        Print(after)
     )
     .context("query line")?;
+    // "› ", then the query's characters, one cell each, plus the caret's
+    // reversed space past the end.
+    let prompt_cells = 2 + before.chars().count() + 1 + after.chars().count();
     let count_col = cols.saturating_sub(count.chars().count() + PAD_X as usize);
-    if count_col > prompt.chars().count() + PAD_X as usize {
+    if count_col > prompt_cells + PAD_X as usize {
         queue!(
             out,
             MoveTo(count_col as u16, top_pad()),
@@ -642,9 +854,34 @@ fn draw_candidate(
     // Region after the 2-column bar, shared by path + right-aligned metadata.
     let region = width.saturating_sub(2);
 
-    // Build the right-hand metadata cluster.
+    // Build the right-hand metadata cluster: who (a sub-agent), what
+    // (`new`, `+N -M`, `git`), when.
     let mut segs: Vec<Seg> = Vec::new();
-    if let Some((added, removed)) = cand.diff_stat {
+    let gap = |segs: &mut Vec<Seg>| {
+        if !segs.is_empty() {
+            segs.push(Seg {
+                text: "  ".to_owned(),
+                color: None,
+                dim: false,
+            });
+        }
+    };
+    if let Some(by) = &cand.by {
+        segs.push(Seg {
+            text: format!("↳{by}"),
+            color: None,
+            dim: true,
+        });
+    }
+    if cand.kind == Kind::Created {
+        gap(&mut segs);
+        segs.push(Seg {
+            text: "new".to_owned(),
+            color: Some(AMBER),
+            dim: false,
+        });
+    } else if let Some((added, removed)) = cand.diff_stat {
+        gap(&mut segs);
         segs.push(Seg {
             text: format!("+{added}"),
             color: Some(Color::Green),
@@ -660,21 +897,17 @@ fn draw_candidate(
             color: Some(Color::Red),
             dim: false,
         });
-    } else if cand.newly_created {
+    }
+    if cand.kind == Kind::Git {
+        gap(&mut segs);
         segs.push(Seg {
-            text: "new".to_owned(),
-            color: Some(AMBER),
-            dim: false,
+            text: "git".to_owned(),
+            color: None,
+            dim: true,
         });
     }
     if let Some(ts) = cand.touched_unix {
-        if !segs.is_empty() {
-            segs.push(Seg {
-                text: "  ".to_owned(),
-                color: None,
-                dim: false,
-            });
-        }
+        gap(&mut segs);
         segs.push(Seg {
             text: fmt_age(now, ts),
             color: None,
@@ -685,7 +918,12 @@ fn draw_candidate(
 
     // Path gets whatever the cluster doesn't need, minus a one-column gap.
     let path_budget = region.saturating_sub(cluster_w + 1).max(1);
+    // A change the agent made and git no longer shows: dimmed.
+    if cand.kind == Kind::Undone {
+        queue!(out, SetAttribute(Attribute::Dim)).context("undone dim")?;
+    }
     let path_w = draw_path(out, display, &m.highlights, selected, path_budget)?;
+    queue!(out, SetAttribute(Attribute::Reset)).context("undone reset")?;
 
     // Fill the gap so the cluster sits flush right, then draw it.
     let gap = region.saturating_sub(path_w + cluster_w);
@@ -804,21 +1042,13 @@ mod tests {
 
     fn cand(path: &str) -> Candidate {
         Candidate {
-            path: path.into(),
-            line: None,
-            is_edit: false,
-            newly_created: false,
-            session: true,
-            touched_unix: None,
-            diff_stat: None,
+            kind: Kind::Read,
+            ..Candidate::repo(path.into())
         }
     }
 
     fn repo_cand(path: &str) -> Candidate {
-        Candidate {
-            session: false,
-            ..cand(path)
-        }
+        Candidate::repo(path.into())
     }
 
     fn displays_of(cands: &[Candidate], cwd: &str) -> Vec<String> {
@@ -987,6 +1217,30 @@ mod tests {
     #[test]
     fn visible_count_never_exceeds_actual_match_count() {
         assert_eq!(visible_count(5, "", 20), 5);
+    }
+
+    #[test]
+    fn word_left_skips_separators_then_the_word() {
+        assert_eq!(word_left("src/app/host.rs", 15), 13);
+        assert_eq!(word_left("src/app/host.rs", 13), 8);
+        assert_eq!(word_left("src/app/", 8), 4);
+        assert_eq!(word_left("src", 0), 0);
+    }
+
+    #[test]
+    fn word_right_skips_separators_then_the_word() {
+        assert_eq!(word_right("src/app/host.rs", 0), 3);
+        assert_eq!(word_right("src/app/host.rs", 3), 7);
+        assert_eq!(word_right("src", 3), 3);
+    }
+
+    #[test]
+    fn remove_chars_counts_characters_not_bytes() {
+        let mut s = String::from("añb/c");
+        remove_chars(&mut s, 1, 3);
+        assert_eq!(s, "a/c");
+        assert_eq!(byte_at("añb", 2), 3);
+        assert_eq!(byte_at("añb", 9), 4);
     }
 
     #[test]

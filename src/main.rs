@@ -1,7 +1,7 @@
+mod agentfiles;
 mod app;
 mod argv;
 mod bridge;
-mod candidates;
 mod config;
 mod daemon;
 mod doctor;
@@ -21,7 +21,6 @@ mod osfs;
 mod path;
 mod pathkey;
 mod picker;
-mod sessions;
 mod state;
 mod stdio_inherit;
 #[cfg(test)]
@@ -39,8 +38,6 @@ const SHORT: &[&str] = &[
     "app-current",
     "app-reveal",
     "app-preview",
-    "app-agents",
-    "app-send",
     "pick-file",
     "open-link",
     "app-config",
@@ -103,8 +100,6 @@ fn main() {
         ("open-link", false) => run(openlink::open_link_cmd),
         ("open-link", true) => run(app::commands::open_link),
         // Herdr app host only (HERDR_NVIM_HOST=app): see `app`.
-        ("app-agents", true) => run(app::commands::agents_cmd),
-        ("app-send", true) => run(app::commands::send_cmd),
         ("app-watch", true) => run(app::watch::app_watch_cmd),
         ("open", true) => run(app::commands::open_cmd),
         ("fs", true) => run(app::tree::fs_cmd),
@@ -122,8 +117,8 @@ fn main() {
         // The "Neovim is needed" card's Install button (a terminal tab).
         ("app-install-nvim", true) => run(nvim_get::install_nvim_cmd),
         (
-            "app-agents" | "app-send" | "app-watch" | "open" | "fs" | "app-find" | "app-current"
-            | "app-reveal" | "app-preview" | "app-install-nvim",
+            "app-watch" | "open" | "fs" | "app-find" | "app-current" | "app-reveal" | "app-preview"
+            | "app-install-nvim",
             false,
         ) => {
             eprintln!("herdr-nvim: `{mode}` is for the Herdr app (HERDR_NVIM_HOST=app)");
@@ -131,7 +126,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: herdr-nvim <toggle|sidebar|daemon-gc|on-event|daemons|doctor|pick-file|picker|open-link|app-agents|app-send|app-watch|app-install|app-setup|open|fs|app-find|app-current|app-reveal|app-preview|app-config|app-nvim-check|app-install-nvim|app-mermaid>"
+                "usage: herdr-nvim <toggle|sidebar|daemon-gc|on-event|daemons|doctor|pick-file|picker|open-link|app-watch|app-install|app-setup|open|fs|app-find|app-current|app-reveal|app-preview|app-config|app-nvim-check|app-install-nvim|app-mermaid>"
             );
             2
         }

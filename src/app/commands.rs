@@ -1,64 +1,14 @@
 //! The app host's own subcommands: what the Lua plugin and the mods call
-//! instead of the TUI's `herdr agent list` / `pane send-text` / plugin panes.
+//! instead of the TUI's plugin panes.
 
-use std::{path::Path, process::Stdio};
+use std::path::Path;
 
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
 use crate::{bridge, extract, herdr::Herdr, host::Pick, openlink, pathkey};
 
-use super::{cli, host, rpc, sidebar, AppHost};
-
-/// `herdr-nvim app-agents`: every agent the app shows, in the shape of the
-/// TUI's `herdr agent list`, so `agents.lua` parses both the same way.
-pub fn agents_cmd() -> Result<()> {
-    let agents: Vec<Value> = host::agents_in(&host::list_terminals()?)
-        .into_iter()
-        .map(|(agent, facts)| {
-            let mut entry = json!({
-                "pane_id": agent.pane_id,
-                "workspace_id": crate::state::TabId::new(agent.tab_id.clone()).workspace(),
-                "tab_id": agent.tab_id,
-                "agent": facts.pointer("/status/app").and_then(Value::as_str).unwrap_or("agent"),
-                "agent_status": facts.pointer("/status/state").and_then(Value::as_str).unwrap_or("unknown"),
-                "cwd": host::cwd_of(&facts).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
-            });
-            if let Some(title) = facts.get("title").and_then(Value::as_str).filter(|t| !t.is_empty()) {
-                entry["terminal_title"] = json!(title);
-            }
-            entry
-        })
-        .collect();
-    println!("{}", json!({"result": {"agents": agents}}));
-    Ok(())
-}
-
-/// `herdr-nvim app-send <terminal> <text> [--submit]`: submit through
-/// `hc send` (paste + Enter once the person pauses typing), or paste only.
-pub fn send_cmd() -> Result<()> {
-    let args: Vec<String> = crate::argv::args().skip(2).collect();
-    let submit = args.iter().any(|arg| arg == "--submit");
-    let mut rest = args.iter().filter(|arg| *arg != "--submit");
-    let (Some(terminal), Some(text)) = (rest.next(), rest.next()) else {
-        bail!("usage: herdr-nvim app-send <terminal> <text> [--submit]");
-    };
-    if !submit {
-        return rpc::paste(terminal, text);
-    }
-    let output = rpc::hc()
-        .args(["send", terminal, text])
-        .stdin(Stdio::null())
-        .output()
-        .context("failed to run hc send")?;
-    if !output.status.success() {
-        bail!(
-            "hc send {terminal} failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    Ok(())
-}
+use super::{cli, rpc, sidebar, AppHost};
 
 /// The app's last step of `pick-file` (`bridge::start_pick`): start the
 /// picker in a hidden core terminal and print `{"terminal": "t9"}` for the mod
@@ -67,13 +17,6 @@ pub(crate) fn show_pick(pick: Pick) -> Result<()> {
     let (handoff, cwd) = match pick {
         Pick::NoAgent(_) => {
             println!("{}", json!({"empty": "No agent in this space"}));
-            return Ok(());
-        }
-        Pick::Nothing => {
-            println!(
-                "{}",
-                json!({"empty": "Nothing to pick yet: the agent has no session log here, the folder is not a git repo, and no file paths are on its screen"})
-            );
             return Ok(());
         }
         Pick::Ready { handoff, cwd } => (handoff, cwd),

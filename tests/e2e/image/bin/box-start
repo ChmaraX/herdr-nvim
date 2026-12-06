@@ -27,7 +27,7 @@ log "mock LLM up ($(curl -fsS http://127.0.0.1:4141/health))"
 tb=$(date +%s.%N)
 log "cargo build --release --offline (worktree: /work @ $(cat /proof/.worktree-rev 2>/dev/null || echo unknown))"
 if ! (cd /work && cargo build --release --locked --offline 2>&1 | tee /proof/logs/cargo-build.log | grep -E '^(error|warning: unused|\s+Compiling|\s+Finished)' ); then
-  die "cargo build failed; full log: /proof/logs/cargo-build.log. If it says a crate is missing/offline, the worktree's Cargo.lock has deps the image did not prefetch: run 'box build --src <worktree>'."
+  die "cargo build failed; full log: /proof/logs/cargo-build.log. If it says a crate is missing/offline, the image's precompiled crates do not match the worktree's Cargo.lock: recreate the box (box down <item> && box up <item> <worktree>), which builds them."
 fi
 [ -x "$CARGO_TARGET_DIR/release/herdr-nvim" ] || die "build finished but $CARGO_TARGET_DIR/release/herdr-nvim is missing"
 log "built herdr-nvim in $(elapsed "$tb")"
@@ -46,6 +46,10 @@ done
 rm "$P/herdr-plugin.toml" && cp /work/herdr-plugin.toml "$P/herdr-plugin.toml"
 mkdir -p "$P/bin"
 install -m755 "$CARGO_TARGET_DIR/release/herdr-nvim" "$P/bin/herdr-nvim"
+# The app mod's launcher, beside the binary as in a release bundle (the app
+# side's install needs it; trees before #81 have none).
+[ ! -x "$CARGO_TARGET_DIR/release/herdr-nvim-launch" ] ||
+  install -m755 "$CARGO_TARGET_DIR/release/herdr-nvim-launch" "$P/bin/herdr-nvim-launch"
 ln -s "$CARGO_TARGET_DIR" "$P/target"
 
 # 3. herdr config (README keybinds; no onboarding, no network checks)

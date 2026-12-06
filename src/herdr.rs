@@ -5,6 +5,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::agentfiles::{Agent, Reported};
 use crate::state::TabId;
 
 /// The plugin id, used for `herdr plugin pane open --entrypoint sidebar`.
@@ -83,13 +84,6 @@ fn parse_tab_infos(value: &Value) -> Result<Vec<TabInfo>> {
         .collect()
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AgentSession {
-    pub agent: String,
-    pub kind: String,
-    pub value: String,
-}
-
 /// Scroll geometry from `pane get` (`result.pane.scroll`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PaneScroll {
@@ -110,25 +104,27 @@ impl PaneScroll {
     }
 }
 
-/// The cwd, agent session, and scroll geometry of a pane, from a single
-/// `pane get` response (see `Herdr::pane_snapshot`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// An agent pane's facts and scroll geometry (see `Herdr::pane_snapshot`).
+#[derive(Clone, Debug, PartialEq)]
 pub struct PaneSnapshot {
-    pub cwd: PathBuf,
-    pub agent_session: Option<AgentSession>,
+    pub agent: Agent,
     pub scroll: Option<PaneScroll>,
 }
 
-/// Pure: extract `result.pane.agent_session` from a `pane get` response, if
-/// present. Absence (older herdr, or a pane herdr doesn't track a session
-/// for) is `None`, not an error -- the caller degrades to git/scrape layers.
-fn parse_agent_session(value: &Value) -> Option<AgentSession> {
-    let node = value.pointer("/result/pane/agent_session")?;
-    Some(AgentSession {
-        agent: node.get("agent")?.as_str()?.to_owned(),
-        kind: node.get("kind")?.as_str()?.to_owned(),
-        value: node.get("value")?.as_str()?.to_owned(),
-    })
+/// Pure: the session herdr's integration reported for the pane
+/// (`result.pane.agent_session`): which agent, and its log's path or id.
+/// Absent for an agent herdr has no integration for.
+fn parse_agent_session(value: &Value) -> (Option<String>, Option<Reported>) {
+    let Some(node) = value.pointer("/result/pane/agent_session") else {
+        return (None, None);
+    };
+    let text = |key: &str| node.get(key).and_then(Value::as_str);
+    let reported = match (text("kind"), text("value")) {
+        (Some("path"), Some(path)) => Some(Reported::Path(PathBuf::from(path))),
+        (Some("id"), Some(id)) => Some(Reported::Id(id.to_owned())),
+        _ => None,
+    };
+    (text("agent").map(str::to_owned), reported)
 }
 
 /// Pure: extract `result.pane.scroll` from a `pane get` response, if present.
@@ -156,15 +152,19 @@ fn parse_pane_cwd(value: &Value) -> Result<PathBuf> {
     Ok(PathBuf::from(cwd))
 }
 
-/// Pure: extract the pane cwd (required, see `parse_pane_cwd`) plus the
-/// optional `agent_session` and `scroll` blocks from a single `pane get`
-/// response. Backs `pane_snapshot`, which folds what used to be two separate
-/// `pane get` subprocess spawns (`pane_cwd` + `agent_session`) -- profiled as
-/// a meaningful chunk of the pick-file action phase's latency -- into one.
+/// Pure: the pane's facts from one `pane get` response: its cwd (required,
+/// see `parse_pane_cwd`), the session herdr's integration reported, and the
+/// `scroll` block. herdr gives no process, so agents found by their process
+/// (Claude Code's record, Codex) are found only through `agent_session`.
 fn parse_pane_snapshot(value: &Value) -> Result<PaneSnapshot> {
+    let (app, reported) = parse_agent_session(value);
     Ok(PaneSnapshot {
-        cwd: parse_pane_cwd(value)?,
-        agent_session: parse_agent_session(value),
+        agent: Agent {
+            app,
+            cwd: parse_pane_cwd(value)?,
+            reported,
+            ..Agent::default()
+        },
         scroll: parse_pane_scroll(value),
     })
 }
@@ -185,6 +185,28 @@ impl Dir {
     }
 }
 
+/// The way `pane resize` moves a pane's border (`--direction`): herdr moves
+/// the border of the nearest split on that axis by `--amount` (a fraction of
+/// the split) toward this side, so the pane on the other side grows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+impl Edge {
+    fn as_cli_arg(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Up => "up",
+            Self::Down => "down",
+        }
+    }
+}
+
 /// What both hosts answer: the agents, the tabs, and an agent pane's output
 /// and facts. The shared code (picker, daemon inventory and reaping) needs
 /// only these.
@@ -199,12 +221,9 @@ pub trait Herdr {
     /// Agent panes in `workspace` (entries from `herdr agent list` that carry an
     /// `agent` label and belong to `workspace`).
     fn agents(&mut self, workspace: &str) -> Result<Vec<AgentInfo>>;
-    /// The pane's cwd, agent session, and scroll geometry together, from a
-    /// single `pane get` call. Prefer this over calling `pane_cwd` and
-    /// `agent_session` separately when both are needed (as the pick-file
-    /// action phase does) -- each of those is otherwise its own `pane get`
-    /// subprocess spawn against the exact same underlying data. `open-link`
-    /// only ever needs the cwd, so it keeps using `pane_cwd` alone.
+    /// The agent pane's facts (its folder, the session it reported, its
+    /// sub-agents) and scroll geometry: what `agentfiles` finds its files
+    /// from. `open-link` only ever needs the cwd, so it uses `pane_cwd`.
     fn pane_snapshot(&mut self, pane: &str) -> Result<PaneSnapshot>;
 }
 
@@ -251,6 +270,9 @@ pub trait Layout: Herdr {
     /// moving the layout: `herdr plugin pane open --placement split` inserts
     /// the new pane but does not resync pty winsizes for it or its sibling.
     fn sync_pane_sizes(&mut self, pane: &str) -> Result<()>;
+    /// Moves the border of `pane`'s nearest split on `edge`'s axis toward
+    /// `edge` by `amount`, a fraction of that split (`pane resize`).
+    fn resize_pane(&mut self, pane: &str, edge: Edge, amount: f64) -> Result<()>;
     fn run_in_pane(&mut self, pane: &str, cmd: &str) -> Result<()>;
     fn close_pane(&mut self, pane: &str) -> Result<()>;
     fn pane_alive(&mut self, pane: &str) -> Result<bool>;
@@ -512,6 +534,20 @@ impl Layout for CliHerdr {
         Ok(())
     }
 
+    fn resize_pane(&mut self, pane: &str, edge: Edge, amount: f64) -> Result<()> {
+        Self::run(&args(&[
+            "pane",
+            "resize",
+            "--pane",
+            pane,
+            "--direction",
+            edge.as_cli_arg(),
+            "--amount",
+            &amount.to_string(),
+        ]))?;
+        Ok(())
+    }
+
     fn run_in_pane(&mut self, pane: &str, cmd: &str) -> Result<()> {
         // `herdr pane run` returns empty stdout on success, so it must not go
         // through the JSON-parsing `run` helper.
@@ -733,6 +769,12 @@ impl Layout for MockHerdr {
         Ok(())
     }
 
+    fn resize_pane(&mut self, pane: &str, edge: Edge, amount: f64) -> Result<()> {
+        self.ops
+            .push(format!("resize {pane} {edge:?} amount:{amount:.3}"));
+        Ok(())
+    }
+
     fn run_in_pane(&mut self, pane: &str, cmd: &str) -> Result<()> {
         self.ops.push(format!("run {pane} {cmd}"));
         Ok(())
@@ -793,30 +835,17 @@ mod tests {
     }
 
     #[test]
-    fn parses_pane_get_agent_session_when_present() {
-        let json = include_str!("../tests/fixtures/pane_get_with_session.json");
-        let value: Value = serde_json::from_str(json).unwrap();
-        let session = parse_agent_session(&value).unwrap();
-        assert_eq!(session.agent, "pi");
-        assert_eq!(session.kind, "path");
-        assert!(session.value.ends_with(".jsonl"));
-    }
-
-    #[test]
-    fn returns_none_when_agent_session_field_absent() {
-        let json = include_str!("../tests/fixtures/pane_get_without_session.json");
-        let value: Value = serde_json::from_str(json).unwrap();
-        assert!(parse_agent_session(&value).is_none());
-    }
-
-    #[test]
     fn parses_pane_snapshot_cwd_session_and_scroll_from_one_response() {
         let json = include_str!("../tests/fixtures/pane_get_with_session.json");
         let value: Value = serde_json::from_str(json).unwrap();
         let snapshot = parse_pane_snapshot(&value).unwrap();
         // `foreground_cwd` wins over the pane's own `cwd` (`/home/u`).
-        assert_eq!(snapshot.cwd, PathBuf::from("/repo"));
-        assert_eq!(snapshot.agent_session.unwrap().agent, "pi");
+        assert_eq!(snapshot.agent.cwd, PathBuf::from("/repo"));
+        assert_eq!(snapshot.agent.app.as_deref(), Some("pi"));
+        assert!(matches!(
+            snapshot.agent.reported,
+            Some(Reported::Path(ref path)) if path.ends_with("2026-07-22T11-07-49-944Z_019f8982.jsonl")
+        ));
         assert_eq!(
             snapshot.scroll,
             Some(PaneScroll {
@@ -831,8 +860,8 @@ mod tests {
         let json = include_str!("../tests/fixtures/pane_get_without_session.json");
         let value: Value = serde_json::from_str(json).unwrap();
         let snapshot = parse_pane_snapshot(&value).unwrap();
-        assert_eq!(snapshot.cwd, PathBuf::from("/repo"));
-        assert!(snapshot.agent_session.is_none());
+        assert_eq!(snapshot.agent.cwd, PathBuf::from("/repo"));
+        assert_eq!(snapshot.agent.reported, None);
         assert!(snapshot.scroll.is_none());
     }
 
@@ -842,7 +871,7 @@ mod tests {
         let json = include_str!("../tests/fixtures/pane_get_without_foreground_cwd.json");
         let value: Value = serde_json::from_str(json).unwrap();
         let snapshot = parse_pane_snapshot(&value).unwrap();
-        assert_eq!(snapshot.cwd, PathBuf::from("/repo"));
+        assert_eq!(snapshot.agent.cwd, PathBuf::from("/repo"));
     }
 
     #[test]

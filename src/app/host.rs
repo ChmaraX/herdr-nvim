@@ -11,6 +11,7 @@ use anyhow::{Context, Result};
 use serde_json::{json, Value};
 
 use crate::{
+    agentfiles::{Agent, Reported},
     config::Sidebar,
     daemon,
     herdr::{AgentInfo, Herdr, PaneSnapshot, TabInfo},
@@ -22,6 +23,47 @@ use super::{doc, rpc, tab_id};
 
 #[derive(Default)]
 pub struct AppHost;
+
+/// Pure: the facts of terminal `address` from `terminal.list`, with the
+/// agents it started (`parent`), theirs too. `resume` gives the command a
+/// terminal's program reported (`resume::argv`).
+pub(crate) fn agent_in(
+    list: &Value,
+    address: &str,
+    resume: &dyn Fn(&str, u32) -> Option<Vec<String>>,
+) -> Option<Agent> {
+    let terminals = list.get("terminals")?.as_array()?;
+    let facts = terminals
+        .iter()
+        .find(|t| t.get("address").and_then(Value::as_str) == Some(address))?;
+    let pid = facts
+        .pointer("/foreground/pid")
+        .and_then(Value::as_u64)
+        .and_then(|pid| u32::try_from(pid).ok());
+    let children = terminals
+        .iter()
+        .filter(|t| t.get("parent").and_then(Value::as_str) == Some(address))
+        .filter(|t| t.get("state").and_then(Value::as_str) == Some("live"))
+        .filter_map(|t| agent_in(list, t.get("address")?.as_str()?, resume))
+        .collect();
+    Some(Agent {
+        name: facts
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or(address)
+            .to_owned(),
+        app: facts
+            .pointer("/status/app")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        cwd: cwd_of(facts)?,
+        pid,
+        reported: pid
+            .and_then(|pid| resume(address, pid))
+            .map(Reported::Resume),
+        children,
+    })
+}
 
 /// The Herdr app's side of `host::HostOps`.
 pub struct App;
@@ -130,7 +172,7 @@ pub(crate) fn cwd_of(facts: &Value) -> Option<PathBuf> {
 /// Pure: the agents among `terminal.list`'s terminals. An agent is a terminal
 /// whose program reports a status (OSC 7501), as in the app's agents list;
 /// only terminals the app shows (labelled with a space and tab) count.
-pub(crate) fn agents_in(list: &Value) -> Vec<(AgentInfo, Value)> {
+pub(crate) fn agents_in(list: &Value) -> Vec<AgentInfo> {
     list.get("terminals")
         .and_then(Value::as_array)
         .map(Vec::as_slice)
@@ -139,14 +181,11 @@ pub(crate) fn agents_in(list: &Value) -> Vec<(AgentInfo, Value)> {
         .filter(|t| t.get("state").and_then(Value::as_str) == Some("live"))
         .filter(|t| t.get("status").is_some_and(Value::is_object))
         .filter_map(|t| {
-            Some((
-                AgentInfo {
-                    pane_id: t.get("address")?.as_str()?.to_owned(),
-                    tab_id: tab_of(t)?,
-                    focused: false,
-                },
-                t.clone(),
-            ))
+            Some(AgentInfo {
+                pane_id: t.get("address")?.as_str()?.to_owned(),
+                tab_id: tab_of(t)?,
+                focused: false,
+            })
         })
         .collect()
 }
@@ -178,19 +217,20 @@ impl Herdr for AppHost {
         let prefix = format!("{workspace}:");
         Ok(agents_in(&list_terminals()?)
             .into_iter()
-            .map(|(agent, _)| agent)
             .filter(|agent| agent.tab_id.starts_with(&prefix))
             .collect())
     }
 
+    /// herdr-core serves `hc read` from its own scrollback, so there is no
+    /// scroll depth to clamp.
     fn pane_snapshot(&mut self, pane: &str) -> Result<PaneSnapshot> {
-        // The agent's session log is found from its program and folder
-        // (`session`); herdr-core serves `hc read` from its own scrollback, so
-        // there is no scroll depth to clamp.
-        let facts = terminal(pane)?;
+        let (list, state) = (list_terminals()?, super::resume::state());
+        let agent = agent_in(&list, pane, &|address, pid| {
+            super::resume::argv(&state, address, pid)
+        })
+        .with_context(|| format!("terminal {pane} has no folder"))?;
         Ok(PaneSnapshot {
-            cwd: cwd_of(&facts).with_context(|| format!("terminal {pane} has no folder"))?,
-            agent_session: super::session::find(&facts),
+            agent,
             scroll: None,
         })
     }
@@ -213,15 +253,59 @@ mod tests {
             {"address": "t7", "state": "finished", "status": {"app": "pi", "state": "idle"},
              "labels": {"herdr.space": "spA", "herdr.tab": "tbB"}}
         ]});
-        let agents: Vec<AgentInfo> = agents_in(&list).into_iter().map(|(a, _)| a).collect();
         assert_eq!(
-            agents,
+            agents_in(&list),
             [AgentInfo {
                 pane_id: "t5".to_owned(),
                 tab_id: "spA:tbB".to_owned(),
                 focused: false,
             }]
         );
+    }
+
+    /// `terminal.list` as herdr-core 0.1.23 lists an agent, the helper it
+    /// started with `hc run` (and the helper's own helper), a finished
+    /// helper and another tab's agent.
+    #[test]
+    fn an_agents_facts_hold_the_agents_it_started() {
+        let list = json!({"terminals": [
+            {"address": "t1", "state": "live", "name": null, "parent": null, "cwd": "/r",
+             "status": {"app": "pi"}, "foreground": {"pid": 11, "cwd": "/r/sub"}},
+            {"address": "t2", "state": "live", "name": "helper", "parent": "t1", "cwd": "/r",
+             "status": {"app": "claude-code"}, "foreground": {"pid": 22, "cwd": "/r"}},
+            {"address": "t3", "state": "live", "name": null, "parent": "t2", "cwd": "/r",
+             "status": {"app": "pi"}, "foreground": {"pid": 33, "cwd": "/r"}},
+            {"address": "t4", "state": "finished", "name": "done", "parent": "t1", "cwd": "/r"},
+            {"address": "t5", "state": "live", "name": null, "parent": null, "cwd": "/r",
+             "status": {"app": "pi"}, "foreground": {"pid": 55, "cwd": "/r"}}
+        ]});
+        let resume = |address: &str, pid: u32| {
+            (address == "t1" && pid == 11)
+                .then(|| vec!["pi".to_owned(), "--session".to_owned(), "s1".to_owned()])
+        };
+        let agent = agent_in(&list, "t1", &resume).unwrap();
+        assert_eq!(agent.app.as_deref(), Some("pi"));
+        assert_eq!(agent.cwd, PathBuf::from("/r/sub"));
+        assert_eq!(agent.pid, Some(11));
+        assert_eq!(
+            agent.reported,
+            Some(Reported::Resume(vec![
+                "pi".into(),
+                "--session".into(),
+                "s1".into()
+            ]))
+        );
+        let helpers: Vec<(&str, Option<&str>, usize)> = agent
+            .children
+            .iter()
+            .map(|c| (c.name.as_str(), c.app.as_deref(), c.children.len()))
+            .collect();
+        assert_eq!(helpers, [("helper", Some("claude-code"), 1)]);
+        assert_eq!(
+            agent.children[0].children[0].name, "t3",
+            "unnamed: its address"
+        );
+        assert_eq!(agent_in(&list, "t9", &resume), None);
     }
 
     #[test]

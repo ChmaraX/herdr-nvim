@@ -18,6 +18,8 @@ crossterm = "0.28"
 # prebuilt release binaries, so the extra dependency weight is a CI/build
 # cost, not a user-facing one.
 fff-search = "0.10.6"
+# The picker's scan of agent logs: only the lines that can name a file are parsed.
+memchr = "2"
 # The file tree's ignore marks (`app-list`); fff-search already builds it.
 git2 = "0.21"
 # The app's markdown preview draws Mermaid diagrams (`app-mermaid`) with

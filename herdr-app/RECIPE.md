@@ -68,8 +68,9 @@ and keeps the Neovim it downloaded (it says where).
   Mermaid's error in `ansi1` above its code.
 - **Picker** (`cmd-o`): an 820×470 dialog, "Open file from agent output" on a
   38px `chrome` bar with its keys as keycaps. Below it, a terminal picker:
-  the agent's files newest first, then uncommitted git changes with `+N -M`
-  and ages; typing fuzzy-searches the whole repo.
+  the files the agent and its sub-agents worked on (`↳name`), then changes
+  no agent made under `git`, with `+N -M` and ages; typing fuzzy-searches
+  the whole repo.
 - **Cards**: "nvim is ready", once after the first nvim pane, with the keys
   as the person's `keys.json` binds them and where keys and settings live.
   Without Neovim, "Neovim 0.10 or newer is needed" with **Not now** and
@@ -88,21 +89,25 @@ and keeps the Neovim it downloaded (it says where).
   Looking at a tab never starts an nvim. If nvim's pane opens another way
   (the picker, another mod), the panel opens with it; if it closes (`:q`),
   the panel goes too. Switching the panel to Changes leaves nvim open.
-- **The tab's folder** is the git repo the tab's terminals work in (the
-  focused one's folder, else the first one's), else that folder itself. nvim
-  starts there and the tree is rooted there.
+- **The tab's folder** is the git repo of the pane you work in, an agent or
+  a shell (the one used last; with nvim, the tree or another mod focused, the
+  last one stays), else that pane's folder itself. nvim starts there and the
+  tree is rooted there. It follows while Files shows the tab: when Files
+  opens, on a switch to the tab, on a click into another pane, and on a `cd`
+  in that pane (within about a second). It doesn't move for `~` or `/`, or
+  for a folder in the same repo. nvim's screen never changes: its working
+  folder follows only while it is still the old tab's folder with no `:lcd`
+  or `:tcd`, so a folder you chose with `:cd` stays. nvim's own `:cd`,
+  `:lcd` or `autochdir` doesn't move the tree. Going back to a folder opens
+  the folders that were open there. Remote spaces have no tree.
 - **The tree** gets the keyboard from a click, from the pane keys moving
   right, or from `cmd-shift-e`, which also selects nvim's file. A file opened
-  from it shows in the tab's nvim, which takes the keyboard. It refreshes
-  when files change (a folder watch); git marks at most every 2 s.
-- **nvim's file outside the tree's root** (opened from the picker, a link or
-  `:e`) moves the tree to the tab's folder if that holds the file, else the
-  file's repo, else its folder, and selects the file; the header's crumbs
-  lead back to the tab's folder. nvim's working folder and the tab's folder
-  (what file operations ask about) don't change. A root the person picks
-  (`.`, ⌫, a crumb) stays for that tab, across tab switches, while nvim keeps
-  the same file and the tab keeps its folder; the next file nvim opens
-  outside it, or `cmd-shift-e`, moves the tree again.
+  from it shows in the tab's nvim, which takes the keyboard. A row dragged
+  onto a terminal (an agent's input, a shell) pastes its path there (quoted
+  if needed), without Enter, like a file dropped from Finder; a row of the
+  Tab picks carries all the picks. A drop on the tab's nvim pane pastes
+  nothing (checked on Linux), and the drag does not open the row. It refreshes when files
+  change (a folder watch); git marks at most every 2 s.
 - **The tree key** (`<leader>e` by default) works like LazyVim's explorer:
   in nvim it shows the tree on nvim's file, or hides it with nvim kept open;
   in the tree it hides the tree and goes back to nvim. A key that opens
@@ -150,15 +155,24 @@ The tree's keys (LazyVim's Snacks explorer defaults; `?` lists them):
   the text around it, or reloading, draws nothing again; a save keeps the
   diagrams on screen. A theme switch draws the other theme's, and switching
   back finds them still there. Link references resolve in every text part.
-- **Picker** reads the tab's agent: its session log (pi or Claude Code) since
-  the agent started, then git changes; with no log, the paths on its screen.
-  ⏎ opens the file in the tab's nvim, Esc closes. With nothing to list, an
-  8-second warning toast says why.
+- **Picker** reads the focused agent, or from nvim, the tree or a mod pane the
+  tab's agent focused last (`folder-follow.js` `agentOf`), and the agents it
+  started with `hc run` (`parent`). Each one's log is the one it keeps for
+  itself (`src/agentfiles/`): pi's resume command (OSC 7577, read from
+  herdr-core's `terminals.json` until `terminal.get` serves it), Claude
+  Code's `sessions/<pid>.json` for the terminal's process or one under it,
+  checked against when that process started, Codex's only rollout started
+  in the folder since (said in the count line). No record, no log: git and
+  the paths on its screen, never the newest log in the folder. The agent's
+  rows show at once; git's follow. ⏎ opens the file in the tab's nvim, Esc
+  closes. With no agent in the space, an 8-second warning toast says so.
 - **Comments to the agent** (nvim, `<leader>a…`): `ac` comments the line or
   selection, `al` lists them, `as` pastes them all into the agent's input,
   `aS` sends them (submitted once the person stops typing for ~3 s), `ai`
   inserts `path:line`. They go to the tab's agent (the space's only one, or
-  the tab's); otherwise nvim asks which.
+  the tab's); otherwise nvim asks which. The same keys work in your own
+  `nvim` in any app terminal, also in a space on a remote machine: with
+  herdr-nvim's Lua loaded (no binary there), they go through `hc`.
 - **No Neovim**: opening nvim shows the card instead. Install opens an
   "Install Neovim" tab that installs it, points herdr-nvim at it, and closes
   on Enter; `cmd-e` then works. `herdr-app do herdr-nvim.welcome` shows the
@@ -315,6 +329,9 @@ copy of it, else clones it once (`<name>-copy`), and switches to it.
 - Files in a tab opens the 300px tree and the tab's nvim, focused; a file
   clicked in the tree opens in it; Files again closes both, and nvim keeps
   running.
+- A file or folder dragged from the tree onto an agent's terminal pastes its
+  path (quoted if needed) into the input, all the Tab picks when the row is
+  one; a click on the same row still opens it.
 - A second tab gets its own nvim; switching tabs shows each tab's own state
   and opens nothing.
 - `cmd-o` over an agent whose log read `package.json`, then edited

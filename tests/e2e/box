@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# box: isolated, offline test box for herdr-nvim (real herdr + herdr-nvim built
-# from a worktree + real pi on a scripted mock LLM, recorded with VHS).
+# box: isolated, offline test box for herdr-nvim, both sides: the herdr TUI
+# (real herdr + herdr-nvim built from a worktree + real pi on a scripted mock
+# LLM, recorded with VHS) and the Herdr desktop app (its Linux release on a
+# virtual X display, with the app mod installed from the worktree).
 # Runs on the host; everything herdr-related happens inside the container.
 # See tests/e2e/README.md.
 set -euo pipefail
@@ -21,18 +23,21 @@ usage() {
   cat <<'EOF'
 box - isolated offline test box for herdr-nvim (Docker)
 
-Each box is one container running real herdr + herdr-nvim (built from a
-worktree you pass in) + real pi talking to a scripted mock LLM. No network,
-no credentials. Drive it with VHS tapes (keypresses) and get GIF/PNG proof.
+Each box is one container with herdr-nvim built from a worktree you pass in,
+and both of its sides: tui (real herdr + real pi talking to a scripted mock
+LLM, driven with VHS tapes) and app (the real Herdr app on a virtual X
+display, driven with real clicks and keys). No network, no credentials.
 
 Usage:
   box build [--src DIR] [--herdr VER] [--pi VER] [--no-cache]
-      Build image hnv-box:latest (+ tag hnv-box:herdr<H>-pi<P>). --src is the
+      Build image hnv-box:latest (+ tags hnv-box:herdr<H>-pi<P>, hnv-box:deps-<hash>). --src is the
       herdr-nvim checkout whose Cargo.toml/Cargo.lock get precompiled
       (default: this repo). HERDR defaults to 0.9.3; PI defaults to the latest release.
   box up <item> <worktree> [--scenario FILE] [--cpus N] [--memory SIZE]
       Start box <item>: mount <worktree> read-only at /work, build
       herdr-nvim, start herdr with the plugin linked. Prints "ready" when done.
+      If the worktree's Cargo.toml/Cargo.lock differ from main's, first builds
+      (once per lockfile) hnv-box:deps-<hash>: main's image plus its crates.
       Proof dir: $HNV_BOX_PROOF_DIR/<item>/ (mounted at /proof).
   box record <item> <tape> [--run NAME] [--replace] [--allow-dirty] [--keep-session] [--timeout SEC]
       Run a VHS tape inside the box. Output/Screenshot paths in the tape are
@@ -44,12 +49,16 @@ Usage:
       passed, which saves git diff HEAD and an untracked file list in the run dir.
       Prints the files produced. Starts from a fresh container/session unless
       --keep-session.
+  box sides               The sides a scene can start, one a line: app, tui.
   box scene <item> <scene.sh> --run NAME [--replace] [--allow-dirty]
-      The one check and the one proof: a fresh box (as record), then the
-      scene's setup, play (filmed: its VHS keys) and check. Prints
-      "scene: <dir> (exit N)"; exit = check's (0 pass, 1 FAIL, 3 the run broke).
+      The one check and the one proof: a fresh box (as record), then only the
+      side the scene names (`# side: app|tui`: a fresh Herdr app with the mod
+      installed, or the herdr TUI), the scene's setup, play (filmed) and check.
+      Prints "scene: <dir> (exit N)"; exit = check's (0 pass, 1 FAIL, 3 the run
+      broke; 2 the scene names no side).
       <dir> = $HNV_BOX_PROOF_DIR/_scenes/<item>/<NAME>/: .worktree-rev,
-      versions.txt, scene.sh, box/ (run.log, clip.mp4, screen.txt).
+      versions.txt, scene.sh, box/ (run.log, clip.mp4; tui: screen.txt; app:
+      clip.webp, setup.png, check.png, app.log).
       Scene format: tests/e2e/README.md#scenes; example: tests/e2e/scenes/.
   box reset <item> | box sync <item>
       Recreate the box container (fresh herdr/herdr-nvim/pi state and ~/demo;
@@ -173,8 +182,68 @@ copy_active_scenario() {
   fi
 }
 
+# ---------------------------------------------------------------- dependencies follow the worktree
+# A box runs offline, so its image must hold every crate the worktree's
+# Cargo.lock names. deps_hash: 12 hex chars of sha256(Cargo.toml + Cargo.lock).
+# Main's build tags $IMAGE:deps-<its hash>; a worktree with other manifests
+# gets $IMAGE:deps-<hash>, main's image plus one layer that fetches and
+# precompiles its crates (Dockerfile target deps-overlay), built on first use.
+# Main's image is never changed by a PR.
+DEPS_LABEL="hnv.box.deps"        # <hash> on main's image and every overlay
+DEPS_BASE_LABEL="hnv.box.deps-base" # an overlay: the image id of main's it stacks on
+DEPS_BUILT_LABEL="hnv.box.deps-built" # an overlay: when box built it (epoch s; a cached
+                                  # build keeps its base's created time, so not that)
+DEPS_KEEP=4                       # overlays kept besides main's
+
+deps_hash() { cat "$1/Cargo.toml" "$1/Cargo.lock" | shasum -a 256 | cut -c1-12; }
+image_id() { docker image inspect -f '{{.Id}}' "$1" 2>/dev/null || true; }
+image_label() { docker image inspect -f "{{index .Config.Labels \"$2\"}}" "$1" 2>/dev/null || true; }
+
+# deps_image <worktree>: the image ref a box of <worktree> runs; builds the
+# overlay when it is missing or stacks on an older main image.
+deps_image() {
+  local wt=$1 h main ref tmp t0
+  [ -f "$wt/Cargo.toml" ] && [ -f "$wt/Cargo.lock" ] || die "'$wt' has no Cargo.toml/Cargo.lock"
+  h=$(deps_hash "$wt"); ref="$IMAGE:deps-$h"
+  main=$(image_id "$IMAGE:latest")
+  [ -n "$main" ] || die "image $IMAGE:latest missing; run: box build"
+  # main's own lockfile, or an overlay on today's main image: nothing to build
+  if [ "$(image_label "$IMAGE:latest" "$DEPS_LABEL")" = "$h" ]; then echo "$IMAGE:latest"; return; fi
+  if [ "$(image_label "$ref" "$DEPS_BASE_LABEL")" = "$main" ]; then echo "$ref"; return; fi
+  info "building deps for $h (Cargo.lock differs from main)"
+  # The build context is a fresh dir holding only the two manifests.
+  tmp=$(mktemp -d); cp "$wt/Cargo.toml" "$wt/Cargo.lock" "$tmp/"
+  t0=$SECONDS
+  if ! docker build -q --target deps-overlay \
+      --build-context "src=$tmp" --build-arg "DEPS_BASE=$IMAGE:latest" \
+      --label "$LABEL" --label "$DEPS_LABEL=$h" --label "$DEPS_BASE_LABEL=$main" \
+      --label "$DEPS_BUILT_LABEL=$(date +%s)" -t "$ref" "$BOX_DIR" >"$tmp/build.log" 2>&1; then
+    tail -25 "$tmp/build.log" >&2; rm -rf "$tmp"
+    die "building deps for $h failed (the worktree's Cargo.lock does not resolve or a crate does not build)"
+  fi
+  rm -rf "$tmp"
+  info "built $ref in $((SECONDS - t0))s"
+  prune_deps >&2
+  echo "$ref"
+}
+
+# prune_deps: keep main's image and the $DEPS_KEEP newest overlays; untag the
+# rest (only images with our deps label; an image a box still uses stays).
+prune_deps() {
+  local main n=0 tag
+  main=$(image_id "$IMAGE:latest")
+  docker images "$IMAGE" --filter "label=$DEPS_LABEL" --format '{{.Tag}}' | { grep '^deps-' || true; } \
+    | while read -r tag; do printf '%s\t%s\n' "$(image_label "$IMAGE:$tag" "$DEPS_BUILT_LABEL")" "$tag"; done \
+    | sort -rn | while IFS=$'\t' read -r _ tag; do
+      [ "$(image_id "$IMAGE:$tag")" = "$main" ] && continue
+      n=$((n + 1)); [ $n -le $DEPS_KEEP ] && continue
+      docker rmi "$IMAGE:$tag" >/dev/null 2>&1 && info "pruned $IMAGE:$tag" || true
+    done
+}
+
 create_container() { # create_container <item> <worktree> <proof> [cpus] [memory]
-  local item=$1 wt=$2 proof=$3 cpus=${4:-$DEFAULT_CPUS} mem=${5:-$DEFAULT_MEMORY}
+  local item=$1 wt=$2 proof=$3 cpus=${4:-$DEFAULT_CPUS} mem=${5:-$DEFAULT_MEMORY} img
+  img=$(deps_image "$wt")
   docker volume create --label "$LABEL" --label "hnv.item=$item" "$(vname "$item")" >/dev/null
   docker run -d --name "$(cname "$item")" --hostname "$item" \
     --label "$LABEL" --label "hnv.item=$item" \
@@ -182,7 +251,7 @@ create_container() { # create_container <item> <worktree> <proof> [cpus] [memory
     --mount "type=bind,src=$wt,dst=/work,readonly" \
     --mount "type=bind,src=$proof,dst=/proof" \
     --mount "type=volume,src=$(vname "$item"),dst=/cargo-target" \
-    "$IMAGE:latest" >/dev/null
+    "$img" >/dev/null
 }
 
 recreate_container() { # recreate_container <item>
@@ -224,16 +293,18 @@ cmd_build() {
   need_docker
   if [ -z "$herdr" ]; then herdr=0.9.3; fi
   if [ -z "$pi" ]; then pi=$(npm view @earendil-works/pi-coding-agent version 2>/dev/null) || true; [ -n "$pi" ] || die "build: could not resolve latest pi (npm view failed); pass --pi X.Y.Z"; fi
-  info "building $IMAGE (herdr $herdr, pi $pi, deps from $src)"
+  local h; h=$(deps_hash "$src")
+  info "building $IMAGE (herdr $herdr, pi $pi, deps from $src: deps-$h)"
   local t0=$SECONDS
   docker build ${nocache[@]+"${nocache[@]}"} \
     --build-context "src=$src" \
     --build-arg "HERDR_VERSION=$herdr" --build-arg "PI_VERSION=$pi" \
-    --label "$LABEL" \
-    -t "$IMAGE:latest" -t "$IMAGE:herdr$herdr-pi$pi" \
+    --label "$LABEL" --label "$DEPS_LABEL=$h" \
+    -t "$IMAGE:latest" -t "$IMAGE:herdr$herdr-pi$pi" -t "$IMAGE:deps-$h" \
     "$BOX_DIR"
-  info "built $IMAGE:latest and $IMAGE:herdr$herdr-pi$pi in $((SECONDS - t0))s"
-  # Drop superseded box images (dangling AND labelled ours only).
+  info "built $IMAGE:latest, $IMAGE:herdr$herdr-pi$pi and $IMAGE:deps-$h in $((SECONDS - t0))s"
+  # Drop superseded box images (dangling AND labelled ours only) and old deps images.
+  prune_deps
   docker image prune -f --filter "label=$LABEL" >/dev/null || true
   docker run --rm --network none "$IMAGE:latest" cat /etc/box-versions
 }
@@ -445,6 +516,17 @@ cmd_typecheck() {
   info "typecheck clean"
 }
 
+# The sides a scene can start: the herdr TUI (VHS) and the Herdr app (Xvfb).
+SIDES="app tui"
+cmd_sides() { printf '%s\n' $SIDES; }
+# scene_side <scene.sh>: its `# side: app|tui` line (in its first 20 lines);
+# fails when it names none or another.
+scene_side() {
+  local side
+  side=$(head -n 20 "$1" | sed -nE 's/^#[[:space:]]*side:[[:space:]]*([a-z]+)[[:space:]]*$/\1/p' | head -1)
+  [ -n "$side" ] && [[ " $SIDES " == *" $side "* ]] && echo "$side"
+}
+
 # A scene: a fresh box, then setup, play (filmed), check (image/bin/box-scene).
 # The run dir is on the host, outside every mount of the box: the box's output
 # comes out by docker cp (links copied as links), then links are removed, so
@@ -462,6 +544,7 @@ cmd_scene() {
   done
   check_item "$item"; [ -f "$scene" ] || die "scene: no scene '$scene'"
   [[ "$run" =~ ^[a-z0-9][a-z0-9._-]{0,62}$ ]] || die "scene: --run NAME is required (e.g. before, after)"
+  local side; side=$(scene_side "$scene") || { echo "scene: name the side (# side: app|tui)" >&2; exit 2; }
   need_docker; require_running "$item"
   lock_box "$item" "scene $run"
   local proof wt rev dir c rc=0; proof=$(proof_dir "$item"); wt=$(box_worktree "$item"); c=$(cname "$item")
@@ -479,18 +562,23 @@ cmd_scene() {
   if worktree_dirty "$wt"; then git -C "$wt" diff HEAD >"$dir/git-diff-head.patch" || true; fi
   cp "$scene" "$dir/scene.sh"
 
-  info "scene $run in box '$item': fresh box from $wt @ $rev"
+  info "scene $run ($side side) in box '$item': fresh box from $wt @ $rev"
   recreate_container "$item"
   write_versions "$item" "$dir/versions.txt"
   if ! docker exec "$c" box-start >"$dir/box/box-start.log" 2>&1; then
     rc=3; echo "[scene] the box did not start (herdr-nvim build or herdr): see box-start.log" >"$dir/box/run.log"
   else
     echo "$rev" >"$proof/.last-build-rev"; echo "$rev" >"$proof/.worktree-rev"
-    docker exec "$c" mkdir -p /tmp/scene/tapes
+    # The runner and each side's helpers of this checkout (the trusted one),
+    # not the image's: a box from an older image runs today's.
+    docker exec "$c" mkdir -p /tmp/scene/tapes /tmp/scene/bin /tmp/scene/app/e2e
     docker cp -q "$dir/scene.sh" "$c:/tmp/scene/scene.sh"
     docker cp -q "$BOX_DIR/smoke/_start.tape" "$c:/tmp/scene/tapes/_start.tape"
     docker cp -q "$BOX_DIR/image/bin/box-scene" "$c:/tmp/scene/box-scene"
-    docker exec "$c" bash /tmp/scene/box-scene /tmp/scene || rc=$?
+    docker cp -q "$BOX_DIR/image/bin/app" "$c:/tmp/scene/bin/app"
+    docker cp -q "$BOX_DIR/image/app/." "$c:/tmp/scene/app/"
+    local f; for f in lib.sh probe.py; do docker cp -q "$REPO_DIR/herdr-app/e2e/$f" "$c:/tmp/scene/app/e2e/$f"; done
+    docker exec "$c" bash /tmp/scene/box-scene /tmp/scene "$side" || rc=$?
     rm -rf "$dir/box.tmp"; docker cp -q "$c:/tmp/scene/box" "$dir/box.tmp" 2>/dev/null || info "scene: the run wrote nothing to pull"
     if [ -d "$dir/box.tmp" ]; then
       find "$dir/box.tmp" -type l -print -delete | sed 's/^/box: removed a link the box made: /' >&2
@@ -544,6 +632,11 @@ cmd_doctor() {
     ok "plugin: linked from /opt/herdr-nvim"
   else
     fail "plugin: not linked/enabled. Relink by running: box exec $item -- box-start"
+  fi
+  if docker exec "$c" env DISPLAY=:9 xdpyinfo >/dev/null 2>&1; then
+    ok "X display :9 (the app side): up"
+  else
+    fail "X display :9 (the app side): down (see /tmp/xvfb.log in the box). Recreate: box reset $item"
   fi
   if docker exec "$c" curl -fsS http://127.0.0.1:4141/health >/dev/null 2>&1; then
     ok "mock LLM: healthy"
@@ -648,6 +741,7 @@ case "$sub" in
   test) cmd_test "$@";;
   typecheck) cmd_typecheck "$@";;
   scene) cmd_scene "$@";;
+  sides) cmd_sides;;
   doctor) cmd_doctor "$@";;
   scenario) cmd_scenario "$@";;
   exec) cmd_exec "$@";;

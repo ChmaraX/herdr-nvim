@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# side: tui
 # Scene: toggle the sidebar on a zoomed tab with two panes, then toggle it
 # closed (#88). With the bug, nvim lands as a quarter-width pane between the
 # two shells; fixed, it opens as the right half with both shells on the left,

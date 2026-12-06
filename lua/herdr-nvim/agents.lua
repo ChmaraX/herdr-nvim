@@ -1,58 +1,39 @@
-local M = {}
+-- The agents comments go to, and sending to one, through this host's backend:
+-- `tui.lua` (the herdr TUI's `herdr` CLI) or `hc.lua` (every nvim in a Herdr
+-- app terminal). Each backend lists agents as
+--   { pane_id, same_tab, kind, status, cwd, title }
+-- and sends with `send(pane_id, text, submit, exec)`.
 local exec_mod = require("herdr-nvim.exec")
 
--- The agent-list command for this host: the Herdr app's is the herdr-nvim
--- binary's `app-agents`, which prints the TUI's `herdr agent list` shape.
-local function list_argv()
-  if exec_mod.is_app() then return { exec_mod.self(), "app-agents" }, "herdr-nvim app-agents" end
-  return { "herdr", "agent", "list" }, "herdr agent list"
+local M = {}
+
+local backends = { tui = require("herdr-nvim.tui"), app = require("herdr-nvim.hc") }
+
+local function backend() return backends[exec_mod.host()] end
+
+-- This workspace's (app: this space's) agents, sorted by title, or nil and an error.
+function M.list(exec)
+  local list, err = backend().agents(exec)
+  if list then table.sort(list, function(x, y) return x.title < y.title end) end
+  return list, err
 end
 
-function M.list(exec)
-  exec = exec or exec_mod.default_exec
-  local argv, name = list_argv()
-  local r = exec(argv)
-  if r.code ~= 0 then
-    return nil, name .. " failed: " .. (r.stderr ~= "" and r.stderr or ("exit " .. r.code))
-  end
-  local ok, decoded = pcall(vim.json.decode, r.stdout)
-  if not ok or type(decoded) ~= "table" then return nil, name .. ": unparseable JSON" end
-  local raw = (decoded.result or {}).agents or {}
-  local out = {}
-  local here = vim.env.HERDR_WORKSPACE_ID
-  for _, a in ipairs(raw) do
-    if not here or a.workspace_id == here then
-      table.insert(out, {
-        pane_id = a.pane_id,
-        workspace_id = a.workspace_id,
-        tab_id = a.tab_id,
-        kind = a.agent or "unknown",
-        status = a.agent_status or "unknown",
-        cwd = a.cwd or "",
-        title = a.terminal_title or a.agent or "agent",
-      })
-    end
-  end
-  table.sort(out, function(x, y) return x.title < y.title end)
-  return out
+-- Delivers `text` to the agent: submitted (Enter pressed for you), or pasted
+-- at its cursor. true, or false and an error.
+function M.send(pane_id, text, opts, exec)
+  return backend().send(pane_id, text, (opts or {}).submit == true, exec)
 end
 
 -- Resolve the one agent to target without a picker, or nil when it's ambiguous.
 -- `list` is already workspace-scoped by M.list. Narrowest unambiguous match wins:
---   1. a single agent sharing the current tab (HERDR_TAB_ID) — the sibling pane,
+--   1. a single agent sharing the current tab (`same_tab`) — the sibling pane,
 --      same convention the file picker uses to find "the agent in this tab";
 --   2. otherwise, a lone agent in the workspace.
 -- Anything ambiguous (2+ candidates) returns nil so the caller shows the picker.
 function M.resolve(list)
   if #list == 1 then return list[1] end
-  local tab = vim.env.HERDR_TAB_ID
-  if tab then
-    local in_tab = {}
-    for _, a in ipairs(list) do
-      if a.tab_id == tab then table.insert(in_tab, a) end
-    end
-    if #in_tab == 1 then return in_tab[1] end
-  end
+  local in_tab = vim.tbl_filter(function(a) return a.same_tab end, list)
+  if #in_tab == 1 then return in_tab[1] end
   return nil
 end
 

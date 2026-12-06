@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Container main process (PID 1 is tini). Starts the mock LLM and keeps the
-# container alive. Everything else is done by `box-start` (via `box up`).
+# Container main process (PID 1 is tini). Starts the mock LLM and the X
+# display, and keeps the container alive. Everything else is done by `box-start` (via `box up`).
 set -u
 mkdir -p /proof/logs
 (
@@ -10,4 +10,8 @@ mkdir -p /proof/logs
     sleep 1
   done
 ) &
+# The app side's private X display: only the box's Herdr app draws and takes
+# input on it (image/bin/app).
+mkdir -p /tmp/xdg && chmod 700 /tmp/xdg
+Xvfb :9 -screen 0 1600x1000x24 -nolisten tcp -ac >/tmp/xvfb.log 2>&1 &
 exec sleep infinity
