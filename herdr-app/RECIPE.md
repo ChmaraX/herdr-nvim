@@ -108,6 +108,18 @@ and keeps the Neovim it downloaded (it says where).
   Tab picks carries all the picks. A drop on the tab's nvim pane pastes
   nothing (checked on Linux), and the drag does not open the row. It refreshes when files
   change (a folder watch); git marks at most every 2 s.
+- **nvim's file outside the tree's root** (opened from the picker, a link,
+  `:e` or a go-to-definition) doesn't move the tree: only the pane you work
+  in does (above). The tree drops its selection, so it never points at a
+  file that nvim doesn't show, and a row under the header names the file and
+  where a jump goes: `↗ main.rs  in ~/code/app`. That is the tab's folder if
+  it holds the file, else the file's repo, else its folder. A click on the
+  row, or `cmd-shift-e` (`<leader>E`, the tree key), jumps there and selects
+  the file; the crumbs show `↩ <tab's folder>` to go back. The jump is a root
+  you chose, like `.` or ⌫: it stays for the tab until you go back, pick
+  another root, or the tab's folder moves. The row goes once nvim is back on
+  a file under the root; a buffer with no file (`:help`, a terminal) changes
+  nothing.
 - **The tree key** (`<leader>e` by default) works like LazyVim's explorer:
   in nvim it shows the tree on nvim's file, or hides it with nvim kept open;
   in the tree it hides the tree and goes back to nvim. A key that opens

@@ -1,7 +1,6 @@
-// What the tree (tree-view.js) hands off: the root the person picked per tab
+// What the tree (tree-view.js) hands off: which root each tab shows
 // (TabRoots), making sure it holds the keyboard after the app hands it over
-// (KeyboardHandover), and where nvim's file outside the root takes it
-// (revealAgain, followRoot).
+// (KeyboardHandover), and where a jump to nvim's file goes (jumpRoot).
 
 import { focused } from "herdr";
 import { dirname, inside, same } from "./path.js";
@@ -17,39 +16,15 @@ function focusKey() {
   return f ? `${f.space}|${f.tab}|${f.pane}|${f.terminal}` : "";
 }
 
-// The root the person picked per tab (`.` / ⌫ / ~ / a crumb). Only picks are
-// kept: a root the tree moved to by itself (nvim's file elsewhere) is not.
-// A pick stays while the tab keeps its folder and nvim its file: it keeps
-// the tree from moving away to that file.
+// The root the person chose per tab (`.` / ⌫ / a crumb / a jump to nvim's
+// file), kept while the tab's folder stays the one it was chosen in.
 export class TabRoots {
   constructor() {
-    this.roots = new Map(); // tab -> {tabRoot, root, file}
+    this.roots = new Map(); // tab -> {tabRoot, root}
   }
 
-  // `file`: nvim's file at the pick; undefined while the tree doesn't know it
-  // yet (right after a tab switch): the first one it learns (`seeFile`).
-  remember(tab, tabRoot, root, file) {
-    this.roots.set(tab, { tabRoot, root, file });
-  }
-
-  // Whether `tab` has a pick.
-  picked(tab) {
-    return this.roots.has(tab);
-  }
-
-  forget(tab) {
-    this.roots.delete(tab);
-  }
-
-  // nvim's file in `tab` is `file` and its folder `tabRoot`: a pick for
-  // another file or folder goes. No file (`:help`, a terminal) changes
-  // nothing: back on the same file, the pick still holds.
-  seeFile(tab, file, tabRoot) {
-    const saved = this.roots.get(tab);
-    if (!saved) return;
-    if (!same(saved.tabRoot, tabRoot)) this.roots.delete(tab);
-    else if (saved.file === undefined) saved.file = file ?? null;
-    else if (file && saved.file !== file) this.roots.delete(tab);
+  remember(tab, tabRoot, root) {
+    this.roots.set(tab, { tabRoot, root });
   }
 
   // The root to show for `tab` whose folder is `tabRoot`.
@@ -112,14 +87,9 @@ export class KeyboardHandover {
   }
 }
 
-// Whether the watch shows nvim's `file` again: a new file, or one the root no
-// longer holds (the root moved since, e.g. to nvim's cwd).
-export function revealAgain(file, seen, root) {
-  return Boolean(file) && (file !== seen || !inside(file, root ?? ""));
-}
-
-// The root that shows `file`, nvim's file outside the tree's root: the tab's
-// folder if it holds the file, else the file's repo (`top`), else its folder.
-export function followRoot(file, tabRoot, top) {
+// The root a jump to `file`, nvim's file outside the tree's root, shows: the
+// tab's folder if it holds the file, else the file's repo (`top`), else its
+// folder.
+export function jumpRoot(file, tabRoot, top) {
   return inside(file, tabRoot) ? tabRoot : top ?? dirname(file);
 }
