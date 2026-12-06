@@ -19,7 +19,13 @@ pub(crate) fn argv(address: &str, pid: u32) -> Option<Vec<String>> {
     argv_in(&serde_json::from_str(&text).ok()?, address, pid)
 }
 
+/// The core's state folder holds the socket its terminals talk to
+/// (`HC_TERMINAL_SOCKET`, set in each of them), else it is
+/// `$XDG_STATE_HOME/herdr-core/$HC_SESSION`.
 fn state_file() -> Option<PathBuf> {
+    if let Some(socket) = std::env::var_os("HC_TERMINAL_SOCKET").filter(|s| !s.is_empty()) {
+        return Some(PathBuf::from(socket).parent()?.join("terminals.json"));
+    }
     let state = std::env::var_os("XDG_STATE_HOME")
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
