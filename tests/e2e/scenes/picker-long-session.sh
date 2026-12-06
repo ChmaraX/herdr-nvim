@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # side: app
-# Scene: a pi agent with a long session: 80 MB of log, 6000 tool calls over
+# Scene: a pi agent with a long session: about 80 MB of log, 6000 tool calls over
 # 400 files, compacted 15 times (pi's compactions list the files before them).
 # The agent's last edit, src/last.js, comes after the last compaction; the
 # first files it ever touched only in the compactions' lists. cmd-o must show
@@ -42,29 +42,46 @@ PY
     app hc send "$term" "Edit src/last.js" >/dev/null
     app hc wait "$term" --timeout 60 >/dev/null
     log=$(ls -t ~/.pi/agent/sessions/*/*.jsonl | head -1)
-    # Grow it to 80 MB before its last turn, as a long session is: tool calls
-    # with big results, a compaction every 400 calls.
+    # Grow it to about 80 MB before its last turn, shaped as a real long
+    # session is (measured on one of 85 MB): assistant messages with thinking
+    # and edit arguments, tool results, and extensions' custom entries, with
+    # a compaction every 400 calls.
     python3 - "$log" <<'PY'
 import json, sys
 log = sys.argv[1]
 lines = open(log).read().splitlines()
 head, tail = lines[:2], lines[2:]
-big = "x" * 12000
+words = ("the agent reads the file then edits the function and runs the tests again "
+         "because the last change broke one of them ").split()
+def text(n, seed):
+    return " ".join(words[(seed + i) % len(words)] for i in range(n))
 out = []
 def ts(i): return "2026-12-0%dT%02d:%02d:%02d.000Z" % (1 + i // 40000 % 4, i // 3600 % 24, i // 60 % 60, i % 60)
+usage = {"input": 1200, "output": 300, "cacheRead": 90000, "cacheWrite": 0, "totalTokens": 91500,
+         "cost": {"input": 0.01, "output": 0.02, "cacheRead": 0.03, "cacheWrite": 0, "total": 0.06}}
 for i in range(6000):
     path = f"src/gen/f{i % 400}.js"
-    tool = "edit" if i % 7 == 0 else "read"
-    out.append(json.dumps({"type": "message", "id": f"a{i}", "parentId": None, "timestamp": ts(i),
-        "message": {"role": "assistant", "content": [{"type": "toolCall", "id": f"c{i}", "name": tool,
-            "arguments": {"path": path}}]}}))
+    edit = i % 7 == 0
+    args = ({"path": path, "edits": [{"oldText": text(150, i), "newText": text(160, i + 1)}]}
+            if edit else {"path": path, "offset": 1, "limit": 200})
+    out.append(json.dumps({"type": "message", "id": f"a{i}", "parentId": f"u{i}", "timestamp": ts(i),
+        "message": {"role": "assistant", "content": [
+            {"type": "thinking", "thinking": text(300, i), "thinkingSignature": "sig" * 40},
+            {"type": "text", "text": text(40, i + 2)},
+            {"type": "toolCall", "id": f"c{i}", "name": "edit" if edit else "read", "arguments": args}],
+          "api": "anthropic-messages", "provider": "anthropic", "model": "claude-opus-5-5",
+          "usage": usage, "stopReason": "toolUse", "timestamp": 1796000000000 + i}}))
     out.append(json.dumps({"type": "message", "id": f"r{i}", "parentId": f"a{i}", "timestamp": ts(i),
-        "message": {"role": "toolResult", "toolCallId": f"c{i}", "toolName": tool,
-            "content": [{"type": "text", "text": big}], "isError": False}}))
+        "message": {"role": "toolResult", "toolCallId": f"c{i}", "toolName": "edit" if edit else "read",
+            "content": [{"type": "text", "text": text(700, i + 3)}], "details": {"diff": text(60, i)},
+            "isError": False, "timestamp": 1796000000000 + i}}))
+    out.append(json.dumps({"type": "custom", "customType": "plan-state", "id": f"x{i}", "parentId": f"r{i}",
+        "timestamp": ts(i), "data": {"phase": "work", "items": [{"id": n, "subject": text(12, n),
+            "status": "pending", "notes": text(40, n)} for n in range(12)]}}))
     if i % 400 == 399:
         seen = sorted({f"src/gen/f{j % 400}.js" for j in range(i + 1)})
-        out.append(json.dumps({"type": "compaction", "id": f"k{i}", "parentId": f"r{i}", "timestamp": ts(i),
-            "summary": "s" * 2000, "firstKeptEntryId": f"r{i}", "tokensBefore": 1,
+        out.append(json.dumps({"type": "compaction", "id": f"k{i}", "parentId": f"x{i}", "timestamp": ts(i),
+            "summary": text(900, i), "firstKeptEntryId": f"x{i}", "tokensBefore": 180000,
             "details": {"readFiles": seen, "modifiedFiles": []}}))
 open(log, "w").write("\n".join(head + out + tail) + "\n")
 PY
