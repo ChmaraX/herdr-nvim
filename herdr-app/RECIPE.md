@@ -68,8 +68,9 @@ and keeps the Neovim it downloaded (it says where).
   Mermaid's error in `ansi1` above its code.
 - **Picker** (`cmd-o`): an 820×470 dialog, "Open file from agent output" on a
   38px `chrome` bar with its keys as keycaps. Below it, a terminal picker:
-  the agent's files newest first, then uncommitted git changes with `+N -M`
-  and ages; typing fuzzy-searches the whole repo.
+  the files the agent and its sub-agents worked on (`↳name`), then changes
+  no agent made under `git`, with `+N -M` and ages; typing fuzzy-searches
+  the whole repo.
 - **Cards**: "nvim is ready", once after the first nvim pane, with the keys
   as the person's `keys.json` binds them and where keys and settings live.
   Without Neovim, "Neovim 0.10 or newer is needed" with **Not now** and
@@ -154,14 +155,17 @@ The tree's keys (LazyVim's Snacks explorer defaults; `?` lists them):
   the text around it, or reloading, draws nothing again; a save keeps the
   diagrams on screen. A theme switch draws the other theme's, and switching
   back finds them still there. Link references resolve in every text part.
-- **Picker** reads the tab's agent: its session log (pi or Claude Code, with its
-  sub-agents) since
-  the agent started, then git changes; with no log, the paths on its screen.
-  A Claude Code log is the one Claude records for the terminal's process (or
-  a process under it, for a launcher), checked against when that process
-  started; else, as for pi, the newest log in the agent's folder.
-  ⏎ opens the file in the tab's nvim, Esc closes. With nothing to list, an
-  8-second warning toast says why.
+- **Picker** reads the focused agent, or from nvim, the tree or a mod pane the
+  tab's agent focused last (`folder-follow.js` `agentOf`), and the agents it
+  started with `hc run` (`parent`). Each one's log is the one it keeps for
+  itself (`src/agentfiles/`): pi's resume command (OSC 7577, read from
+  herdr-core's `terminals.json` until `terminal.get` serves it), Claude
+  Code's `sessions/<pid>.json` for the terminal's process or one under it,
+  checked against when that process started, Codex's only rollout started
+  in the folder since (said in the count line). No record, no log: git and
+  the paths on its screen, never the newest log in the folder. The agent's
+  rows show at once; git's follow. ⏎ opens the file in the tab's nvim, Esc
+  closes. With no agent in the space, an 8-second warning toast says so.
 - **Comments to the agent** (nvim, `<leader>a…`): `ac` comments the line or
   selection, `al` lists them, `as` pastes them all into the agent's input,
   `aS` sends them (submitted once the person stops typing for ~3 s), `ai`

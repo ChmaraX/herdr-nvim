@@ -220,4 +220,4 @@ Use video (GIF) when the bug takes several steps to show. Use a screenshot when 
 - **No mouse on the tui side.** VHS sends keys only, so a real Ctrl+click cannot be done (the app side has a real pointer). Link handlers are driven by invoking the action directly (see `.agents/skills/verify/features/links.md`).
 - **The terminal is VHS's ttyd/xterm.js in headless Chromium.** It is not Ghostty, kitty or iTerm, so terminal-specific rendering can differ.
 - **pi's replies are scripted.** You test herdr-nvim's reaction to agent activity, not model behaviour. Other agents (claude, codex) are not installed.
-- **herdr, the Herdr app, herdr-core and pi versions are fixed at `box build` time** (`versions.txt`). Rebuild to pick up new releases; only the last layers rebuild.
+- **herdr, the Herdr app, herdr-core and pi versions are fixed at `box build` time** (`versions.txt`). herdr-core is 0.1.23 or later: earlier cores give a terminal's program no OSC 7577 token, so pi never reports its session and `cmd-o` can't find pi's log. Rebuild to pick up new releases; only the last layers rebuild.
