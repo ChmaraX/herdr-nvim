@@ -90,6 +90,16 @@ description = "open file from agent output"
 daemon that survives the toggle. Two tabs can show two different files in two
 sidebars. When you close and reopen a sidebar, it loses nothing.
 
+### Where nvim opens
+
+`prefix+e` opens nvim where you are: in the git repo of the focused pane's
+folder (its top, whichever subfolder you `cd`'d into), else in that folder
+itself. While it is open, nothing moves it: focusing another pane or a `cd`
+leaves it where it is. Press `prefix+e` twice from a pane in another folder
+and nvim, still the same nvim with its buffers, moves there, unless you moved
+it yourself with `:cd` (or a window has its own `:lcd` / `:tcd`): then it
+stays. The Herdr app's `cmd-e` follows the same rule.
+
 It first opens at half the tab. Resize it like any herdr pane, and it reopens
 at the size it had when you last closed one with `prefix+e` (as a share of
 the tab, the same in every tab, between 10% and 90%).

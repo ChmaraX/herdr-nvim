@@ -6,6 +6,7 @@
 //! `<space id>:<tab id>`, so `TabId::workspace()` is the space, exactly as the
 //! TUI's `w26:t2` gives its workspace.
 
+mod chat;
 pub(crate) mod cli;
 pub(crate) mod commands;
 pub(crate) mod discover;

@@ -49,8 +49,10 @@ pub(crate) fn app_status() -> Result<Value> {
     serde_json::from_slice(&output.stdout).context("herdr-app status: bad JSON")
 }
 
-/// Where a command was invoked: the focused space, tab and terminal, as the
-/// mod read them from `focused()` (`--ctx '<json>'`).
+/// Where a command was invoked: the focused space, tab, terminal and pane
+/// (block id), as the mod read them from `focused()` (`--ctx '<json>'`).
+/// Only what was pressed where: the folder is looked up live
+/// (`sidebar::ctx`).
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 pub(crate) struct AppCtx {
     pub space: String,
@@ -58,7 +60,7 @@ pub(crate) struct AppCtx {
     #[serde(default)]
     pub terminal: Option<String>,
     #[serde(default)]
-    pub cwd: Option<String>,
+    pub pane: Option<String>,
 }
 
 /// Pure: the value after `name` (`--tab`) in `args`: `None` without the
@@ -112,14 +114,13 @@ pub(crate) fn read_ctx(args: &[String]) -> Result<AppCtx> {
     let pane = text("focused_pane");
     let terminal = text("agent").or_else(|| {
         let doc = super::doc::read().ok().flatten()?;
-        let pane = pane?;
-        super::doc::terminal_of_pane(&doc, &pane)
+        super::doc::terminal_of_pane(&doc, pane.as_deref()?)
     });
     Ok(AppCtx {
         space,
         tab,
         terminal,
-        cwd: None,
+        pane,
     })
 }
 
@@ -146,12 +147,13 @@ mod tests {
         let ctx = ctx_from_args(&args(&[
             "toggle",
             "--ctx",
-            r#"{"space":"spA","tab":"tbB","terminal":"t5","cwd":"/repo"}"#,
+            r#"{"space":"spA","tab":"tbB","terminal":"t5","pane":"pX"}"#,
         ]))
         .unwrap()
         .unwrap();
         assert_eq!(ctx.space, "spA");
         assert_eq!(ctx.terminal.as_deref(), Some("t5"));
+        assert_eq!(ctx.pane.as_deref(), Some("pX"));
         assert_eq!(ctx_from_args(&args(&["toggle"])).unwrap(), None);
         assert!(ctx_from_args(&args(&["toggle", "--ctx", r#"{"space":"","tab":"x"}"#])).is_err());
     }

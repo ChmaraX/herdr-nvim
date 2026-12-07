@@ -91,17 +91,23 @@ and keeps the Neovim it downloaded (it says where).
   Looking at a tab never starts an nvim. If nvim's pane opens another way
   (the picker, another mod), the panel opens with it; if it closes (`:q`),
   the panel goes too. Switching the panel to Changes leaves nvim open.
-- **The tab's folder** is the git repo of the pane you work in, an agent or
-  a shell (the one used last; with nvim, the tree or another mod focused, the
-  last one stays), else that pane's folder itself. nvim starts there and the
-  tree is rooted there. It follows while Files shows the tab: when Files
-  opens, on a switch to the tab, on a click into another pane, and on a `cd`
-  in that pane (within about a second). It doesn't move for `~` or `/`, or
-  for a folder in the same repo. nvim's screen never changes: its working
-  folder follows only while it is still the old tab's folder with no `:lcd`
-  or `:tcd`, so a folder you chose with `:cd` stays. nvim's own `:cd`,
-  `:lcd` or `autochdir` doesn't move the tree. Going back to a folder opens
-  the folders that were open there. Remote spaces have no tree.
+- **The tab's folder** is where nvim opens: where you are when you open it
+  (Files, `cmd-e`), the same rule as the TUI's `prefix+e`
+  ([TUI.md](../TUI.md), "Where nvim opens"; `src/aim.rs`). The focused
+  pane is an agent (pi, Claude Code, Codex, a herdr-chat chat: its agent's
+  terminal): that agent's folder; a shell or any terminal: its live folder
+  (the program running in it now, so a `cd` counts even in a shell that
+  doesn't report its folder, zsh on macOS); no terminal (nvim, the tree, a
+  preview, another mod): the tab's agent's, else its first terminal's, else
+  the space's folder. Of that place, its git repo's top, else the folder
+  itself. The tree is rooted where nvim works. While nvim is open, nothing
+  moves either: not a click into another pane, not a `cd`. Opened again
+  (`cmd-e` twice) from another folder, nvim (still running, its buffers
+  kept) moves there, unless you moved it with `:cd` (or a window has its own
+  `:lcd` / `:tcd`): then it stays, and so does the tree. Your own `:cd`
+  moves the tree with nvim; `:lcd`, `:tcd` and `autochdir` don't. Going back
+  to a folder opens the folders that were open there. Remote spaces have no
+  tree.
 - **The tree** gets the keyboard from a click, from the pane keys moving
   right, or from `cmd-shift-e`, which also selects nvim's file. A file opened
   from it shows in the tab's nvim, which takes the keyboard. A row dragged
@@ -111,15 +117,14 @@ and keeps the Neovim it downloaded (it says where).
   nothing (checked on Linux), and the drag does not open the row. It refreshes when files
   change (a folder watch); git marks at most every 2 s.
 - **nvim's file outside the tree's root** (opened from the picker, a link,
-  `:e` or a go-to-definition) doesn't move the tree: only the pane you work
-  in does (above). The tree drops its selection, so it never points at a
+  `:e` or a go-to-definition) doesn't move the tree (above). The tree drops its selection, so it never points at a
   file that nvim doesn't show, and a row under the header names the file and
   where a jump goes: `↗ main.rs  in ~/code/app`. That is the tab's folder if
   it holds the file, else the file's repo, else its folder. A click on the
   row, or `cmd-shift-e` (`<leader>E`, the tree key), jumps there and selects
   the file; the crumbs show `↩ <tab's folder>` to go back. The jump is a root
   you chose, like `.` or ⌫: it stays for the tab until you go back, pick
-  another root, or the tab's folder moves. The row goes once nvim is back on
+  another root, or nvim's folder moves. The row goes once nvim is back on
   a file under the root; a buffer with no file (`:help`, a terminal) changes
   nothing.
 - **The tree key** (`<leader>e` by default) works like LazyVim's explorer:
@@ -169,9 +174,10 @@ The tree's keys (LazyVim's Snacks explorer defaults; `?` lists them):
   the text around it, or reloading, draws nothing again; a save keeps the
   diagrams on screen. A theme switch draws the other theme's, and switching
   back finds them still there. Link references resolve in every text part.
-- **Picker** reads the focused agent, or from nvim, the tree or a mod pane the
-  tab's agent focused last (`folder-follow.js` `agentOf`), and the agents it
-  started with `hc run` (`parent`). Each one's log is the one it keeps for
+- **Picker** reads the focused agent (a herdr-chat chat counts as its
+  agent), else the tab's agent, else the space's first
+  (`bridge::target_agent_pane`, as in the TUI; agents are the terminals that
+  report a status), and the agents it started with `hc run` (`parent`). Each one's log is the one it keeps for
   itself (`src/agentfiles/`): pi's resume command (OSC 7577, read from
   herdr-core's `terminals.json` until `terminal.get` serves it), Claude
   Code's `sessions/<pid>.json` for the terminal's process or one under it,

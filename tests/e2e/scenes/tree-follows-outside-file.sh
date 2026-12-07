@@ -9,7 +9,8 @@
 #   3 jumped: a click on that row: the tree shows ~/other with main.rs
 #     selected and a `↩ demo` crumb; 4 back: the crumb: demo again, the row too;
 #   5 keyed: cmd-shift-e: the same jump;
-#   6 cd: `cd ~/third` in the shell: the tree follows the shell (#89), the
+#   6 cd: `cd ~/third` in the shell: nothing moves while nvim is open; then
+#     cmd-e twice from the shell: nvim and the tree re-aimed at ~/third, the
 #     row offers ~/other again;
 #   7 help: `:help`: nothing changes;
 #   8 home: `:e ~/third/notes.md`: the row goes, notes.md is selected.
@@ -58,7 +59,7 @@ redrawn() { # until the tree shows rows other than <n> (the old root's): the new
 }
 step() { # the frame and what nvim and the tree root say, for check
   app shot "$SCENE_OUT/$1.png" >/dev/null
-  { app eval 'expand("%:p")' || echo '?'; echo; app eval 'get(g:, "herdr_nvim_folder", "")' || echo '?'; echo; } >"$SCENE_OUT/$1.nvim"
+  { app eval 'expand("%:p")' || echo '?'; echo; app eval 'getcwd(-1, -1)' || echo '?'; echo; } >"$SCENE_OUT/$1.nvim"
 }
 case ${1:?setup, play, check or crop} in
   setup)
@@ -83,9 +84,10 @@ case ${1:?setup, play, check or crop} in
     app click 700 400; sleep 0.3
     app key e Super_L Shift_L; sleep 2.5; step keyed         # cmd-shift-e
     app key Escape; sleep 0.5
+    shell 'cd ~/third'; sleep 1.5; step stays
     before=$(tree_rows || echo 0)
-    shell 'cd ~/third'
-    app until "[ \"\$(app eval 'get(g:, \"herdr_nvim_folder\", \"\")')\" = $HOME/third ]" 8 || true
+    app key e Super_L; app until '! app nvim' 10; sleep 0.5     # cmd-e twice, from the shell
+    app key e Super_L; app until 'app nvim' 10
     redrawn "$before"; sleep 0.5; step cd
     nvim_cmd ':help'; sleep 2; step help
     nvim_cmd ':only'; nvim_cmd ':e ~/third/notes.md'; showing third/notes.md; step home
@@ -106,7 +108,8 @@ case ${1:?setup, play, check or crop} in
     want jumped 0 1 1 2 other/src/main.rs demo "a click on the ↗ row does not show ~/other with main.rs selected and a ↩ crumb"
     want back 1 0 0 3 other/src/main.rs demo "the ↩ crumb does not go back to demo with the ↗ row"
     want keyed 0 1 1 2 other/src/main.rs demo "cmd-shift-e does not jump to ~/other with main.rs selected"
-    want cd 1 0 0 1 other/src/main.rs third "after cd ~/third in the shell the tree does not show ~/third with the ↗ row"
+    want stays 0 1 1 2 other/src/main.rs demo "a cd in the shell moved nvim or the tree while nvim was open"
+    want cd 1 0 0 1 other/src/main.rs third "cmd-e twice from the shell in ~/third does not show ~/third with the ↗ row"
     want help 1 0 0 1 help third "a :help buffer changed the tree"
     want home 0 0 1 1 third/notes.md third "back on a file in the tree's root: the ↗ row stays or the file is not selected"
     exit "$fail"

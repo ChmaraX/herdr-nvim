@@ -7,7 +7,6 @@
 --
 -- Every path must be inside `root` (the tab's folder) unless the request says
 -- `outside = true`, which the app sends only after the person confirmed.
--- `follow` is no file operation: the tab's folder moved (see `ops.follow`).
 local M = {}
 local uv = vim.uv or vim.loop
 local WIN = vim.fn.has("win32") == 1
@@ -320,36 +319,6 @@ function ops.paste(req)
     table.insert(pasted, to)
   end
   return { ok = true, paths = pasted }
-end
-
--- Home or a file system root: never the work, and a costly tree.
-local function too_wide(path)
-  local home = realpath(uv.os_homedir() or "")
-  return (home and key(path) == key(home)) or path:match("^/$") ~= nil or path:match("^%a:/$") ~= nil
-end
-
--- {path}: the tab's folder is now `path` (the binary works it out from the
--- pane the person works in: tree.rs `fs_cmd`). Kept in
--- `g:herdr_nvim_folder` and the state file's `folder`, which the tree roots
--- on. Not for home, `/`, or the same folder. nvim's own cwd follows only
--- while it is still the old folder, with no `:lcd` or `:tcd` here: a folder
--- the person chose stays. `moved`: the folder changed; `cd`: nvim's too.
-function ops.follow(req)
-  local path = realpath(norm(req.path))
-  if not path or vim.fn.isdirectory(path) ~= 1 then error("not a folder: " .. req.path) end
-  local old = vim.g.herdr_nvim_folder and realpath(vim.g.herdr_nvim_folder)
-  if too_wide(path) or (old and key(old) == key(path)) then
-    return { ok = true, folder = old, moved = false, cd = false }
-  end
-  local cwd = realpath(vim.fn.getcwd(-1, -1))
-  local cd = old ~= nil and cwd ~= nil and key(cwd) == key(old)
-    and vim.fn.haslocaldir(0) == 0 and vim.fn.haslocaldir(-1, 0) == 0
-  -- Before the :cd, whose DirChanged writes the state again: every write
-  -- from here on names the new folder, so a tree that reads only one sees it.
-  vim.g.herdr_nvim_folder = path
-  require("herdr-nvim.app").write_state({ folder = path })
-  if cd then vim.cmd.cd(vim.fn.fnameescape(path)) end
-  return { ok = true, folder = path, moved = true, cd = cd }
 end
 
 function M.run(json)

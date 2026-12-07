@@ -81,8 +81,7 @@ pub(crate) fn open_cmd() -> Result<()> {
             cli::AppCtx {
                 space,
                 tab,
-                terminal: None,
-                cwd: None,
+                ..cli::AppCtx::default()
             }
         }
         None => cli::read_ctx(&args)?,

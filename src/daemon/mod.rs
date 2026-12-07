@@ -218,6 +218,11 @@ fn spawn_daemon(
         .arg(TRUECOLOR_FROM_ENV)
         .arg("--cmd")
         .arg(&vim_enter)
+        .arg("--cmd")
+        .arg(format!(
+            "let g:herdr_nvim_folder = {}",
+            vim_string_literal(&cwd.to_string_lossy())
+        ))
         .env("HERDR_WORKSPACE_ID", &workspace)
         .env("HERDR_TAB_ID", tab)
         .current_dir(cwd)

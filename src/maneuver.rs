@@ -19,10 +19,9 @@ pub struct Ctx {
     pub workspace: String,
     pub tab: String,
     pub focused_pane: String,
-    /// The workspace's actual working directory, used to spawn the nvim
-    /// daemon in the right place (see `daemon::spawn_daemon`) instead of
-    /// wherever the herdr-nvim binary process happened to inherit as its own
-    /// cwd.
+    /// Where the person is: the focused pane's live folder (each host reads
+    /// it: `read_ctx`, `app::sidebar::ctx`). The tab's nvim opens in its repo
+    /// (`aim::folder`), never where this process happened to start.
     pub cwd: PathBuf,
 }
 
@@ -376,9 +375,15 @@ pub fn recover(h: &mut dyn Layout, tab: &str) -> Result<()> {
     state::remove(tab)
 }
 
+/// `prefix+e`: the tab's nvim opens where the person is (`aim.rs`): the
+/// repo of the focused pane's folder, a running nvim aimed there.
 pub fn toggle_cmd() -> Result<()> {
     let mut herdr = CliHerdr;
-    let ctx = read_ctx(&mut herdr)?;
+    let mut ctx = read_ctx(&mut herdr)?;
+    if live_open_sidebar(&mut herdr, &ctx.tab)?.is_none() {
+        crate::aim::reaim(&ctx.tab, &ctx.cwd);
+    }
+    ctx.cwd = crate::aim::folder(&ctx.cwd);
     toggle(&mut herdr, &ctx)
 }
 
