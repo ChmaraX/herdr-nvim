@@ -17,7 +17,7 @@ use std::{env, time::Duration};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
-use crate::{config, daemon, pathkey, state};
+use crate::{aim, config, daemon, pathkey, state};
 
 use super::{cli, raw_tab, sidebar};
 
@@ -29,21 +29,15 @@ pub fn fs_cmd() -> Result<()> {
     let request = args
         .first()
         .context("usage: herdr-nvim fs '<request JSON>' --ctx <tab>")?;
-    let mut request: Value = serde_json::from_str(request).context("the request is not JSON")?;
+    serde_json::from_str::<Value>(request).context("the request is not JSON")?;
     let ctx = sidebar::ctx(&cli::read_ctx(&args)?)?;
     let config = config::load();
-    // A first request can start the tab's nvim: in the tab's folder, as the
-    // pane does.
-    let folder = sidebar::nvim_folder(&ctx);
-    // `follow`: the tab's folder becomes the one for the ctx's pane, by the
-    // same rule as for a start.
-    if request.get("op").and_then(Value::as_str) == Some("follow") {
-        request["path"] = json!(pathkey::canonical(&folder));
-    }
+    // A first request can start the tab's nvim: where it would open.
+    let folder = aim::folder(&ctx.cwd);
     let socket = daemon::ensure_daemon(&ctx.tab, &daemon::plugin_root()?, &config, &folder)?;
     let expr = format!(
         "luaeval(\"require('herdr-nvim.fs').run(_A)\", {})",
-        daemon::vim_string_literal(&request.to_string())
+        daemon::vim_string_literal(request)
     );
     let Some(out) = daemon::remote_expr_within(&socket, &expr, &config.sidebar, NVIM_WAIT) else {
         bail!("the tab's nvim did not answer (is it waiting at a prompt?)");
@@ -102,7 +96,7 @@ pub fn current_cmd() -> Result<()> {
     // The tree works with real paths (/private/tmp on macOS, not /tmp), so
     // one tab's folder is one tree whichever of its panes had the focus.
     // Before the tab's nvim runs: where it will start.
-    let real_root = || pathkey::canonical(&sidebar::nvim_folder(&ctx));
+    let real_root = || pathkey::canonical(&aim::folder(&ctx.cwd));
     // What the tab's nvim last wrote (`app.lua` `write_state`); an nvim that
     // hasn't written yet is asked, once. A stopped nvim's file is not the
     // tab's: its folder may be one the tab no longer works in.
@@ -120,7 +114,7 @@ pub fn current_cmd() -> Result<()> {
             let socket = daemon::registry::socket_path(&ctx.tab);
             let out = daemon::remote_expr_within(
                 &socket,
-                "json_encode({'file': expand('%:p'), 'folder': get(g:, 'herdr_nvim_folder', '')})",
+                "json_encode({'file': expand('%:p'), 'folder': getcwd(-1, -1)})",
                 &config.sidebar,
                 Duration::from_secs(2),
             )?;
@@ -136,8 +130,8 @@ pub fn current_cmd() -> Result<()> {
             .filter(|path| path.exists())
     };
     let file = real("file").filter(|path| path.is_file());
-    // The tab's folder for the tree: the one the tab's nvim keeps
-    // (`fs.lua` `follow`), not its `:pwd`, which the person may move.
+    // The tab's folder for the tree: nvim's (global) folder, where it was
+    // opened or aimed (`aim.rs`), or where the person `:cd`'d it.
     let tab_root = real("folder").unwrap_or_else(real_root);
     println!(
         "{}",

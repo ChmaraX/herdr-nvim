@@ -7,11 +7,10 @@ import { exec, focused, notify, readTextFile, setShared, shared, window } from "
 import { nvim } from "./lib.js";
 import { bin, canonical, join, namesFolder, native, windows } from "./path.js";
 
-// The tab the tree works for: what `--ctx` takes. No folder: herdr-nvim
-// finds where the tab works from its terminals (where its nvim starts). The
-// tree's root is not it: one the person moved to, or a stopped nvim's.
+// The tab the tree works for: what `--ctx` takes. No terminal: herdr-nvim
+// finds where nvim would open from the tab (src/aim.rs).
 export function tabOf(place) {
-  return { space: place.space ?? focused()?.space, tab: place.tab, terminal: null, cwd: null };
+  return { space: place.space ?? focused()?.space, tab: place.tab, terminal: null, pane: null };
 }
 
 // Every request the tree makes, by op (fs.lua's `ops`).

@@ -115,7 +115,7 @@ pub(crate) fn focus(terminal: &str) -> Result<()> {
 /// notice when it has unsaved work (`stale`).
 pub(crate) fn open(ctx: &Ctx) -> Result<Opened> {
     let doc = doc::read()?;
-    let folder = nvim_folder(ctx);
+    let folder = crate::aim::folder(&ctx.cwd);
     let notice = super::stale::refresh_on_open(ctx.tab.as_str(), &folder).unwrap_or_else(|error| {
         eprintln!("herdr-nvim: could not check this tab's nvim for updates: {error:#}");
         None
@@ -276,14 +276,6 @@ fn label(terminal: &str, tab: &str) -> Result<()> {
     .map(drop)
 }
 
-/// Where a tab's nvim starts, and so the tree's root: the git repo of the
-/// folder the tab works in now (`ctx`), else that folder. The repo, not the
-/// folder itself: a shell that did `cd src` would root the tab's nvim, which
-/// lives as long as the tab, in `src`.
-pub(crate) fn nvim_folder(ctx: &Ctx) -> PathBuf {
-    crate::gitscan::toplevel(&ctx.cwd).unwrap_or_else(|| ctx.cwd.clone())
-}
-
 /// The tab's sidebar, opened if it isn't.
 pub(crate) fn ensure_open(ctx: &Ctx) -> Result<Opened> {
     match find(&ctx.tab)? {
@@ -295,52 +287,73 @@ pub(crate) fn ensure_open(ctx: &Ctx) -> Result<Opened> {
     }
 }
 
-/// The TUI `Ctx` for an app invocation. Its folder is where the tab works
-/// now, as the app's own Files panel sees it: the one the mod saw, else the
-/// focused terminal's, else the tab's first terminal's (a mod pane has the
-/// focus, such as the tree or a preview, or `open --tab` names the tab
-/// alone). Only a tab without terminals gets its own or its space's folder
-/// from the app's document: that is where the space was made, and a space
-/// follows its terminals since (one made in one repo can work in another).
-/// Never this process's own folder: the app's is often `/`.
+/// The shared `Ctx` for an app invocation: where the person is (`aim.rs`),
+/// from live facts, never a folder the mod saw (the app's pane `cwd` stays
+/// the folder a terminal started in after a `cd` in a shell that reports
+/// none, zsh on macOS). The focused terminal is the one the mod names, else
+/// the agent behind a focused chat (`chat::host_of`); nvim's own pane is no
+/// place. Its folder is that terminal's live folder (its foreground
+/// program's). Without one (nvim, the tree, a preview has the focus, or
+/// `open --tab` names the tab alone): the tab's agent's (the agent
+/// `bridge::target_agent_pane` takes from there), else its first
+/// terminal's, else the tab's or its space's folder from the app's
+/// document. Never this process's own folder: the app's is often `/`.
 pub(crate) fn ctx(app: &AppCtx) -> Result<Ctx> {
-    let live = |terminal: &str| {
-        host::terminal(terminal)
-            .ok()
-            .and_then(|facts| host::cwd_of(&facts))
+    let list = host::list_terminals()?;
+    let doc = doc::read()?;
+    let facts = |terminal: &str| {
+        list.get("terminals")
+            .and_then(Value::as_array)?
+            .iter()
+            .find(|t| t.get("address").and_then(Value::as_str) == Some(terminal))
     };
-    let given = app
-        .cwd
+    let live = |terminal: &str| facts(terminal).and_then(host::cwd_of);
+    // nvim's own pane is no place to open it from.
+    let place = |terminal: &&str| {
+        facts(terminal).is_none_or(|t| t.pointer(&format!("/labels/{LABEL}")).is_none())
+    };
+    let focused = app
+        .terminal
+        .clone()
+        .or_else(|| super::chat::host_of(&list, doc.as_ref()?, app.pane.as_deref()?));
+    let tab = tab_id(&app.space, &app.tab);
+    let agent = || {
+        host::agents_in(&list)
+            .into_iter()
+            .find(|agent| agent.tab_id == tab)
+            .and_then(|agent| live(&agent.pane_id))
+    };
+    let first = || {
+        doc.as_ref()
+            .and_then(|doc| {
+                doc::terminals_of(doc, &app.tab)
+                    .into_iter()
+                    .find(|terminal| place(&terminal.as_str()))
+            })
+            .and_then(|terminal| live(&terminal))
+    };
+    let document = || {
+        doc.as_ref()
+            .and_then(|doc| doc::folder_of(doc, &app.tab))
+            .map(PathBuf::from)
+    };
+    let cwd = focused
         .as_deref()
-        .filter(|cwd| !cwd.is_empty())
-        .map(PathBuf::from);
-    let cwd = match given.or_else(|| app.terminal.as_deref().and_then(live)) {
-        Some(cwd) => cwd,
-        None => {
-            let doc = doc::read()?;
-            let first = doc
-                .as_ref()
-                .and_then(|doc| doc::terminals_of(doc, &app.tab).into_iter().next());
-            first
-                .as_deref()
-                .and_then(live)
-                .or_else(|| {
-                    doc.as_ref()
-                        .and_then(|doc| doc::folder_of(doc, &app.tab))
-                        .map(PathBuf::from)
-                })
-                .with_context(|| {
-                    format!(
-                        "no folder for tab {}: no terminal in it, and neither the tab nor its space has a folder",
-                        app.tab
-                    )
-                })?
-        }
-    };
+        .filter(place)
+        .and_then(live)
+        .or_else(agent)
+        .or_else(first)
+        .or_else(document)
+        .with_context(|| {
+        format!(
+            "no folder for tab {}: no terminal in it, and neither the tab nor its space has a folder",
+            app.tab
+        )
+    })?;
     Ok(Ctx {
         workspace: app.space.clone(),
-        tab: tab_id(&app.space, &app.tab),
-        focused_pane: app.terminal.clone().unwrap_or_default(),
+        tab,
+        focused_pane: focused.unwrap_or_default(),
         cwd,
     })
 }
@@ -397,8 +410,12 @@ pub fn toggle_cmd() -> Result<()> {
             made
         }
         (false, Want::Flip | Want::Open) => match remembered {
-            Some(file) => open_preview(&ctx, &file)?,
+            Some(file) => {
+                crate::aim::reaim(&ctx.tab, &ctx.cwd);
+                open_preview(&ctx, &file)?
+            }
             None => {
+                crate::aim::reaim(&ctx.tab, &ctx.cwd);
                 let opened = open(&ctx)?;
                 match opened.notice {
                     Some(notice) => json!({"terminal": opened.pane, "notice": notice}),
@@ -418,6 +435,16 @@ pub fn toggle_cmd() -> Result<()> {
         (false, Want::Close) => json!({}),
     };
     println!("{made}");
+    Ok(())
+}
+
+/// `herdr-nvim aim --ctx JSON`: the controller showed the tab's parked nvim
+/// again itself (`sync.js` `openFast`, no `toggle`): aimed as `toggle` aims
+/// it.
+pub fn aim_cmd() -> Result<()> {
+    let args: Vec<String> = crate::argv::args().skip(2).collect();
+    let ctx = ctx(&cli::read_ctx(&args)?)?;
+    crate::aim::reaim(&ctx.tab, &ctx.cwd);
     Ok(())
 }
 
@@ -475,34 +502,6 @@ mod tests {
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| (*s).to_owned()).collect()
-    }
-
-    // A tab's nvim starts in the repo the tab works in, whichever folder of
-    // it the terminal is in; outside a repo, in that folder.
-    #[test]
-    fn nvim_starts_in_the_repo_the_tab_works_in() {
-        let base = env::temp_dir().join(format!("hnv-folder-{}", std::process::id()));
-        let repo = base.join("repo");
-        let plain = base.join("plain");
-        std::fs::create_dir_all(repo.join("src/deep")).unwrap();
-        std::fs::create_dir_all(&plain).unwrap();
-        let git = std::process::Command::new("git")
-            .args(["init", "-q"])
-            .arg(&repo)
-            .status()
-            .unwrap();
-        assert!(git.success());
-        let at = |cwd: &std::path::Path| Ctx {
-            workspace: "sp".into(),
-            tab: tab_id("sp", "tb"),
-            focused_pane: String::new(),
-            cwd: cwd.to_path_buf(),
-        };
-        let real = |p: &std::path::Path| std::fs::canonicalize(p).unwrap();
-        assert_eq!(real(&nvim_folder(&at(&repo.join("src/deep")))), real(&repo));
-        assert_eq!(real(&nvim_folder(&at(&repo))), real(&repo));
-        assert_eq!(real(&nvim_folder(&at(&plain))), real(&plain));
-        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

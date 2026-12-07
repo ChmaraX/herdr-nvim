@@ -65,7 +65,7 @@ export default class Header extends Pane {
 
   ctxOf(r) {
     const space = spaces().find((s) => s.tabs.some((t) => t.id === r.tab))?.id;
-    return JSON.stringify({ space, tab: r.tab, terminal: r.terminal ?? null, cwd: null });
+    return JSON.stringify({ space, tab: r.tab, terminal: r.terminal ?? null });
   }
 
   // nvim's file, followed: the first look asks `app-current` where the tab's

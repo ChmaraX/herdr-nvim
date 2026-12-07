@@ -9,14 +9,13 @@ export async function changesIn(dir) {
   return (await watchFolder(dir)).map(canonical);
 }
 
-// The focused tab as `herdr-nvim --ctx` takes it (parsed), or null without
-// one. Capture it before any await: the person may switch tabs meanwhile.
+// Where a key was pressed, as `herdr-nvim --ctx` takes it (parsed), or null
+// without a tab: the space, tab, terminal and pane, no folder (herdr-nvim
+// reads it live: src/aim.rs). Capture it before any await: the person may
+// switch tabs meanwhile.
 export function place(f = focused()) {
   if (!f?.space || !f?.tab) return null;
-  // A folder only with a terminal: it is that terminal's (a focused mod pane,
-  // such as the tree, has none; herdr-nvim then asks the tab's terminals).
-  const terminal = f.terminal ?? null;
-  return { space: f.space, tab: f.tab, terminal, cwd: terminal ? f.cwd ?? null : null };
+  return { space: f.space, tab: f.tab, terminal: f.terminal ?? null, pane: f.pane ?? null };
 }
 
 export function context() {

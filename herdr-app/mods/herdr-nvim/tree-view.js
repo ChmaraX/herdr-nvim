@@ -8,7 +8,7 @@
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
-import { focused, home, layout, nextCommand, notify, panes, readTextFile, run, setShared, shared, spaces, theme } from "herdr";
+import { focused, home, layout, nextCommand, notify, readTextFile, run, setShared, shared, spaces, theme } from "herdr";
 import { previewKind } from "./preview.js";
 import { changesIn, nvim } from "./lib.js";
 import { current, findFiles, fsOp, request, systemOpen, tabOf } from "./ops.js";
@@ -30,14 +30,11 @@ const HINT = "? keys";
 // `/` finds once typing pauses this long, one search at a time.
 const FIND_PAUSE_MS = 120;
 
-// The focused tab and its folder. While this tree has the keyboard there is
-// no focused pane: the tab's folder stays what it was.
-function place(previous) {
+// The focused tab. Its folder is its nvim's (`app-current`'s `tab_root`).
+function place() {
   const f = focused();
   const space = spaces().find((s) => s.id === f?.space) ?? spaces().find((s) => s.active);
-  const pane = f?.pane ? panes().find((p) => p.pane === f.pane) : null;
-  const cwd = canonical(pane?.cwd || (f?.tab === previous?.tab ? previous?.cwd : null) || f?.cwd || space?.folder || null);
-  return { space: space?.id ?? null, tab: f?.tab ?? null, cwd, machine: space?.machine ?? null };
+  return { space: space?.id ?? null, tab: f?.tab ?? null, machine: space?.machine ?? null };
 }
 
 export class Tree {
@@ -91,12 +88,12 @@ export class Tree {
     });
   }
 
-  // Follow the focused tab. The root is the tab's folder (the one its nvim
-  // keeps, as a real path: RECIPE.md "The tab's folder"), or one the person
-  // chose with `.` / ⌫ for this tab.
+  // Follow the focused tab. The root is the tab's folder (its nvim's, as a
+  // real path: RECIPE.md "The tab's folder"), or one the person chose with
+  // `.` / ⌫ / a crumb / a jump for this tab.
   follow(cx) {
-    const next = place(this.place);
-    const moved = next.tab !== this.place?.tab || next.machine !== this.place?.machine || (!this.rootTab && next.cwd);
+    const next = place();
+    const moved = next.tab !== this.place?.tab || next.machine !== this.place?.machine;
     this.place = next;
     if (!moved) return;
     // Until the new tab's state file is known, none is read (the old tab's
@@ -107,7 +104,7 @@ export class Tree {
     this.away = null;
     this.currentGen = (this.currentGen ?? 0) + 1;
     const life = (this.life = (this.life ?? 0) + 1);
-    if (next.machine || !next.cwd) {
+    if (next.machine || !next.tab) {
       this.rootTab = next.tab;
       this.tabRoot = null;
       return this.setRoot(null, cx);
@@ -116,7 +113,7 @@ export class Tree {
     cx.spawn(async (cx) => {
       const now = await current(next);
       if (this.place?.tab !== next.tab || this.life !== life) return;
-      this.adopt(next.tab, now.tab_root ?? next.cwd, cx);
+      if (now.tab_root) this.adopt(next.tab, now.tab_root, cx);
       this.watchCurrent(next, cx, now);
     });
   }
@@ -315,7 +312,7 @@ export class Tree {
   // <leader>E, the tree key) the tree also moves to a file outside its root.
   // With nothing of nvim's to show, the first row.
   async revealCurrent(cx, jump = false) {
-    if (!this.place?.cwd) return;
+    if (!this.place?.tab || this.place.machine) return;
     const ours = this.revealGuard();
     // Once the tree watches the tab's state file, it holds both (real paths,
     // app.lua `write_state`): no process. Before, herdr-nvim answers.

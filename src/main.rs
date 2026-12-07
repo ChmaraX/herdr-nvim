@@ -1,4 +1,5 @@
 mod agentfiles;
+mod aim;
 mod app;
 mod argv;
 mod bridge;
@@ -36,6 +37,7 @@ const SHORT: &[&str] = &[
     "fs",
     "app-find",
     "app-current",
+    "aim",
     "app-reveal",
     "app-preview",
     "pick-file",
@@ -105,6 +107,7 @@ fn main() {
         ("fs", true) => run(app::tree::fs_cmd),
         ("app-find", true) => run(app::tree::find_cmd),
         ("app-current", true) => run(app::tree::current_cmd),
+        ("aim", true) => run(app::sidebar::aim_cmd),
         ("app-reveal", true) => run(app::tree::reveal_cmd),
         ("app-preview", true) => run(app::sidebar::preview_cmd),
         // The installer runs these before the mods are in place.
@@ -117,8 +120,8 @@ fn main() {
         // The "Neovim is needed" card's Install button (a terminal tab).
         ("app-install-nvim", true) => run(nvim_get::install_nvim_cmd),
         (
-            "app-watch" | "open" | "fs" | "app-find" | "app-current" | "app-reveal" | "app-preview"
-            | "app-install-nvim",
+            "app-watch" | "open" | "fs" | "app-find" | "app-current" | "aim" | "app-reveal"
+            | "app-preview" | "app-install-nvim",
             false,
         ) => {
             eprintln!("herdr-nvim: `{mode}` is for the Herdr app (HERDR_NVIM_HOST=app)");
@@ -126,7 +129,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: herdr-nvim <toggle|sidebar|daemon-gc|on-event|daemons|doctor|pick-file|picker|open-link|app-watch|app-install|app-setup|open|fs|app-find|app-current|app-reveal|app-preview|app-config|app-nvim-check|app-install-nvim|app-mermaid>"
+                "usage: herdr-nvim <toggle|sidebar|daemon-gc|on-event|daemons|doctor|pick-file|picker|open-link|app-watch|app-install|app-setup|open|fs|app-find|app-current|aim|app-reveal|app-preview|app-config|app-nvim-check|app-install-nvim|app-mermaid>"
             );
             2
         }

@@ -83,7 +83,7 @@ curl -fsSL …/install.sh | sh -s -- --app --uninstall           # back to the s
 
 | Key | Does |
 | --- | --- |
-| `cmd-e` / Files (Windows: `alt-e`) | open or close the tree with the tab's nvim |
+| `cmd-e` / Files (Windows: `alt-e`) | open or close the tree with the tab's nvim, where you are |
 | `cmd-shift-e` (Windows: `alt-shift-e`) | the keyboard to the tree, on nvim's file |
 | `cmd-o` (Windows: `alt-o`) | a file the agent worked on, opened in nvim |
 | `<leader>e` (in nvim or the tree) | show or hide the tree, nvim staying open |
@@ -93,7 +93,13 @@ The first nvim pane shows a welcome with these keys, once
 
 ## The tree
 
-The tree is rooted at the tab's repo and follows nvim's file. For a file
+`cmd-e` opens nvim and the tree where you are: in the repo of the focused
+pane (an agent, a herdr-chat chat, or a shell after a `cd`), else in its
+folder; from nvim, the tree or another mod, in the tab's agent's repo. While
+they are open, nothing moves them: not another pane's focus, not a `cd`.
+`cmd-e` twice from another folder moves nvim there (its buffers kept), unless
+you moved it yourself with `:cd`. The tree is rooted where nvim works and
+follows nvim's file. For a file
 outside that repo, the tree stays and a row under its header names the file;
 a click on it or `cmd-shift-e` moves the tree to the file's repo (else its
 folder), with a crumb back. Opening a file from the tree shows it in the
@@ -112,7 +118,7 @@ Prefer nvim's own explorer (Snacks, neo-tree, nvim-tree)? Set
 ## The file picker
 
 `cmd-o` opens on the files the focused agent and its sub-agents worked on.
-From nvim or the tree it takes the tab's agent you focused last. The files
+From nvim, the tree or a shell it takes the tab's agent. The files
 come from the agent's own log, found by the record the agent keeps for
 itself, never by guessing from the folder:
 
