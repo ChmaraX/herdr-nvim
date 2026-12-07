@@ -42,13 +42,11 @@ jobs:
           neovim: true
           version: v0.12.5
       - run: rustup target add ${{ matrix.target }}
-      # Short TMPDIR: test sandboxes put nvim listen sockets under the temp
-      # dir, and macOS's default /var/folders/... TMPDIR can push them past
-      # the 104-byte sun_path limit, which nvim >= 0.12.5 rejects.
-      - run: cargo test
-        env:
-          TMPDIR: ${{ runner.temp }}
-      - run: nvim --headless --noplugin -u NONE -l tests/run.lua
+      # No unit tests here: CI ran them on this commit before the release PR
+      # merged, and a test that only fails on a release runner must not keep
+      # a published release without its binary (v1.4.0's Linux x86_64). What
+      # this job checks is what it ships: the install tests on the published
+      # assets below.
       - run: cargo build --release --target ${{ matrix.target }}
       - run: cp target/${{ matrix.target }}/release/herdr-nvim${{ matrix.exe }} herdr-nvim-${{ matrix.target }}${{ matrix.exe }}
         shell: bash
