@@ -229,12 +229,7 @@ export class Sync {
   // meanwhile, and the result is assumed until the lists show it, so the
   // moment with neither pane is not read as nvim closing.
   async startSwap(tab, file, cx) {
-    // A click while another action runs waits its turn (a moment, usually).
-    for (const until = Date.now() + WAIT_MS; this.busy && Date.now() < until; ) await cx.sleep(100);
-    if (this.busy) {
-      notify({ title: "herdr-nvim", body: "Still busy with the last action; try Preview / Source again.", level: "warning" });
-      return;
-    }
+    if (!(await this.idle(cx))) return;
     // The tab the swap is for (it may not be the one on screen).
     const here = place();
     const at = here?.tab === tab ? here
@@ -259,14 +254,23 @@ export class Sync {
 
   // `herdr-nvim.preview` (cmd-shift-v): the pane header's button for the
   // focused tab, from any of its panes. A preview shown: Source. Else nvim's
-  // file, when it previews: Preview.
+  // file, when it previews: Preview. Decided once a running action (Files
+  // opening nvim, say) ended, on the tab as that action left it.
   async togglePreview(cx) {
     const at = place();
-    if (!at) return;
+    if (!at || !(await this.idle(cx))) return;
     if (previewPane(at.tab)) return this.startSwap(at.tab, "", cx);
     const file = nvimPanes(at.tab).length ? (await current(at).catch(() => null))?.file : null;
     if (previewKind(file)) return this.startSwap(at.tab, file, cx);
     notify({ title: "herdr-nvim", body: "Nothing to preview: open a Markdown file, an image or an SVG in nvim.", level: "warning" });
+  }
+
+  // A click or key while another action runs waits its turn (a moment,
+  // usually). False, after a toast: it never ended.
+  async idle(cx) {
+    for (const until = Date.now() + WAIT_MS; this.busy && Date.now() < until; ) await cx.sleep(100);
+    if (this.busy) notify({ title: "herdr-nvim", body: "Still busy with the last action; try Preview / Source again.", level: "warning" });
+    return !this.busy;
   }
 
   // The panel opened or closed: open or close the tab's nvim to match.

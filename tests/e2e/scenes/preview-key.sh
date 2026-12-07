@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # side: app
-# Scene: a Markdown file in the tab's nvim, then cmd-shift-v twice (#106).
+# Scene: a Markdown file in the tab's nvim, then cmd-shift-v twice from the
+# tab's shell pane (#106).
 # Without the key nothing happens: Preview / Source are header clicks only.
 # With it, the first press shows the preview in nvim's place and the second
 # brings nvim back on the same file.
@@ -18,6 +19,7 @@ case ${1:?setup, play, check or crop} in
     app until 'app dialog' 10 && { app key Escape; app until '! app dialog' 5; }  # the first-pane welcome
     app open notes.md >/dev/null                    # a click on notes.md in the tree
     app until '[ "$(app eval "expand(\"%:t\")")" = notes.md ]' 10
+    app click 450 400                               # the keyboard to the shell pane
     sleep 1
     ;;
   play) # cmd-shift-v: Preview, then cmd-shift-v again: Source
