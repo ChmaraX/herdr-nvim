@@ -45,7 +45,7 @@ import { appConfig, treeMode } from "./ops.js";
 import { pick } from "./pick.js";
 import { welcome } from "./card.js";
 import { wanted } from "./sync-rule.js";
-import { FolderFollow } from "./folder-follow.js";
+import { FolderFollow, isAgent } from "./folder-follow.js";
 import { ended, filesButton, goToTree, hidePanel, nvimPanes, ownPanes, panelState, parkedNvim, previewPane, showFiles } from "./panel.js";
 
 // How long a preview that went may wait for nvim in its place.
@@ -145,7 +145,7 @@ export class Sync {
   pickPlace() {
     const at = place();
     const p = at && panes().find((x) => x.pane === focused()?.pane);
-    const agent = at && !p?.program?.agent && this.folder.agentOf(at.tab);
+    const agent = at && !isAgent(p) && this.folder.agentOf(at.tab);
     return agent ? { ...at, terminal: agent, cwd: null } : at;
   }
 

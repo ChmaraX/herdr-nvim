@@ -296,8 +296,10 @@ pub(crate) fn ensure_open(ctx: &Ctx) -> Result<Opened> {
 }
 
 /// The TUI `Ctx` for an app invocation. Its folder is where the tab works
-/// now, as the app's own Files panel sees it: the one the mod saw, else the
-/// focused terminal's, else the tab's first terminal's (a mod pane has the
+/// now: the given terminal's live folder (its foreground program's: the
+/// app's pane `cwd`, which the mod passes, can still name the folder the
+/// terminal started in after a `cd` in a shell that reports no folder),
+/// else the folder the mod saw, else the tab's first terminal's (a mod pane has the
 /// focus, such as the tree or a preview, or `open --tab` names the tab
 /// alone). Only a tab without terminals gets its own or its space's folder
 /// from the app's document: that is where the space was made, and a space
@@ -314,7 +316,7 @@ pub(crate) fn ctx(app: &AppCtx) -> Result<Ctx> {
         .as_deref()
         .filter(|cwd| !cwd.is_empty())
         .map(PathBuf::from);
-    let cwd = match given.or_else(|| app.terminal.as_deref().and_then(live)) {
+    let cwd = match app.terminal.as_deref().and_then(live).or(given) {
         Some(cwd) => cwd,
         None => {
             let doc = doc::read()?;

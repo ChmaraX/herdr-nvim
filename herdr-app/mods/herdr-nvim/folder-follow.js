@@ -12,9 +12,14 @@ import { bin } from "./path.js";
 // focus passing over a pane, moves nothing.
 const SETTLE_MS = 300;
 
+// An agent: a program the app knows as one, or any that reports an agent
+// status (a wrapped agent, such as pi in herdr-chat, runs as `node`), as in
+// the app's agents list.
+export const isAgent = (p) => Boolean(p?.program?.agent || p?.status);
+
 // A pane the person works in: an agent or a shell, on this computer (not
 // nvim's pane, a mod pane, or a program such as less that runs in a shell).
-const worksIn = (p) => Boolean(p?.terminal && !p.terminal.includes("/") && (p.program?.shell || p.program?.agent));
+const worksIn = (p) => Boolean(p?.terminal && !p.terminal.includes("/") && (p.program?.shell || isAgent(p)));
 
 export class FolderFollow {
   constructor() {
@@ -31,7 +36,7 @@ export class FolderFollow {
     const p = f?.pane && panes().find((x) => x.pane === f.pane);
     if (!worksIn(p) || !ownPanes(f.tab).some((x) => x.pane === p.pane)) return;
     this.used.set(f.tab, p.terminal);
-    if (p.program?.agent) this.agents.set(f.tab, p.terminal);
+    if (isAgent(p)) this.agents.set(f.tab, p.terminal);
   }
 
   // The agent cmd-o lists the files of: the focused one, else the one of the
