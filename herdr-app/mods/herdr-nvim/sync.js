@@ -24,7 +24,9 @@
 // (Files, cmd-e, the tree key, cmd-shift-e) or its nvim closes.
 //
 // It also takes `herdr-nvim.pick` (cmd-o: a file from the agent's output,
-// pick.js), `herdr-nvim.reveal` (cmd-shift-e, `<leader>E` in nvim):
+// pick.js), `herdr-nvim.preview` (cmd-shift-v: the pane header's Preview /
+// Source for the focused tab), `herdr-nvim.reveal` (cmd-shift-e,
+// `<leader>E` in nvim):
 // open the pair if needed, then hand the tree the keyboard (`pane.go` right
 // from the tab's nvim pane, once the tree has been laid out); and
 // `herdr-nvim.toggle` (the tree key in nvim): that, or hide a tree that shows;
@@ -41,7 +43,8 @@
 
 import { focused, layout, nextCommand, notify, panes, run, setShared, shared, spaces, terminals } from "herdr";
 import { nvim, place } from "./lib.js";
-import { appConfig, treeMode } from "./ops.js";
+import { appConfig, current, treeMode } from "./ops.js";
+import { previewKind } from "./preview.js";
 import { pick } from "./pick.js";
 import { welcome } from "./card.js";
 import { wanted } from "./sync-rule.js";
@@ -87,6 +90,7 @@ export class Sync {
         if (tab && verb !== "swap" && focused()?.tab !== tab) continue;
         if (verb === "pick") pick(place());
         else if (verb === "swap") await this.startSwap(tab, decodeURIComponent(command.split(":").slice(2).join(":")), cx);
+        else if (verb === "preview") await this.togglePreview(cx);
         else if (verb === "reveal") await this.reveal(cx);
         else if (verb === "toggle") await this.toggleTree(cx);
         else if (verb === "files") this.filesNvimOnly(cx);
@@ -251,6 +255,18 @@ export class Sync {
       this.busy = false;
       cx.notify();
     }
+  }
+
+  // `herdr-nvim.preview` (cmd-shift-v): the pane header's button for the
+  // focused tab, from any of its panes. A preview shown: Source. Else nvim's
+  // file, when it previews: Preview.
+  async togglePreview(cx) {
+    const at = place();
+    if (!at) return;
+    if (previewPane(at.tab)) return this.startSwap(at.tab, "", cx);
+    const file = nvimPanes(at.tab).length ? (await current(at).catch(() => null))?.file : null;
+    if (previewKind(file)) return this.startSwap(at.tab, file, cx);
+    notify({ title: "herdr-nvim", body: "Nothing to preview: open a Markdown file, an image or an SVG in nvim.", level: "warning" });
   }
 
   // The panel opened or closed: open or close the tab's nvim to match.

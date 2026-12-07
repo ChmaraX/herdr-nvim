@@ -253,7 +253,9 @@ The tree's keys (LazyVim's Snacks explorer defaults; `?` lists them):
   - a floating 0×0 block (`role: "sync"`), always rendered: the controller
     (`sync.js`) that keeps the panel and each tab's nvim pane together, and
     takes the commands `herdr-nvim.pick`, `.reveal`, `.toggle`,
-    `.swap:<tab>:<file>`, `.files`, `.welcome` and `.uninstall`;
+    `.swap:<tab>:<file>`, `.preview` (the focused tab's swap: Source when a
+    preview shows, else Preview of nvim's file), `.files`, `.welcome` and
+    `.uninstall`;
   - an overlay (`mod.open:herdr-nvim`, `cmd-e` / `alt-e`): presses the Files button,
     then closes;
   - props `{preview}`: the preview pane; `{bar}`: the picker's title bar;
@@ -282,7 +284,8 @@ The tree's keys (LazyVim's Snacks explorer defaults; `?` lists them):
   free): `mod.open:herdr-nvim` on `cmd-e` (Windows `alt-e`: the app's
   own Windows keys take `ctrl-shift-e` for a split, and `ctrl-alt` is AltGr),
   `herdr-nvim.pick` on `cmd-o` (`alt-o`), `herdr-nvim.reveal` on
-  `cmd-shift-e` (`alt-shift-e`). An install takes out another OS's set
+  `cmd-shift-e` (`alt-shift-e`), `herdr-nvim.preview` on `cmd-shift-v`
+  (`alt-shift-v`). An install takes out another OS's set
   where it still has our action, and keys bound to actions herdr-nvim no
   longer has (`setup.rs` `RETIRED`); uninstall takes out every set.
 
