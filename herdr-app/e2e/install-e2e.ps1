@@ -532,7 +532,9 @@ function Step-OneLiner {
         finally { Use-PrivateEnv $Main }
         $onPath = (Get-Command nvim -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
         $bin = if ($check.Code -eq 0) { ($check.Out | ConvertFrom-Json).bin } else { '' }
-        Assert-That ($onPath -and $bin -and [IO.Path]::GetFullPath($bin) -eq [IO.Path]::GetFullPath($onPath)) "with no -InstallNvim it uses the Neovim on PATH ($onPath)" $bin
+        # `bin` is the configured Neovim: a bare name (`nvim`) is looked up on PATH.
+        $resolved = if ($bin -and -not [IO.Path]::IsPathRooted($bin)) { (Get-Command $bin -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source } else { $bin }
+        Assert-That ($onPath -and $resolved -and [IO.Path]::GetFullPath($resolved) -eq [IO.Path]::GetFullPath($onPath)) "with no -InstallNvim it uses the Neovim on PATH ($onPath)" $bin
     }
     Save-Snapshot '01b-oneliner' $one
 }
