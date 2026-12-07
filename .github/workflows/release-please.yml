@@ -2,6 +2,8 @@ name: release-please
 on:
   push:
     branches: [main]
+  # Run by hand to refresh the release PR (e.g. after a merged PR's commit override changed).
+  workflow_dispatch:
 permissions:
   contents: write
   pull-requests: write
