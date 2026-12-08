@@ -3,21 +3,24 @@
     "global": {
       "cmd-e": "mod.open:herdr-nvim",
       "cmd-o": "herdr-nvim.pick",
-      "cmd-shift-e": "herdr-nvim.reveal"
+      "cmd-shift-e": "herdr-nvim.reveal",
+      "cmd-shift-v": "herdr-nvim.preview"
     }
   },
   "linux": {
     "global": {
       "cmd-e": "mod.open:herdr-nvim",
       "cmd-o": "herdr-nvim.pick",
-      "cmd-shift-e": "herdr-nvim.reveal"
+      "cmd-shift-e": "herdr-nvim.reveal",
+      "cmd-shift-v": "herdr-nvim.preview"
     }
   },
   "windows": {
     "global": {
       "alt-e": "mod.open:herdr-nvim",
       "alt-o": "herdr-nvim.pick",
-      "alt-shift-e": "herdr-nvim.reveal"
+      "alt-shift-e": "herdr-nvim.reveal",
+      "alt-shift-v": "herdr-nvim.preview"
     }
   }
 }

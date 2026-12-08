@@ -86,6 +86,7 @@ curl -fsSL …/install.sh | sh -s -- --app --uninstall           # back to the s
 | `cmd-e` / Files (Windows: `alt-e`) | open or close the tree with the tab's nvim, where you are |
 | `cmd-shift-e` (Windows: `alt-shift-e`) | the keyboard to the tree, on nvim's file |
 | `cmd-o` (Windows: `alt-o`) | a file the agent worked on, opened in nvim |
+| `cmd-shift-v` (Windows: `alt-shift-v`) | Preview, or Source when the preview shows |
 | `<leader>e` (in nvim or the tree) | show or hide the tree, nvim staying open |
 
 The first nvim pane shows a welcome with these keys, once
@@ -145,8 +146,10 @@ ls-files` reports, `.gitignore` honored), served by
 On nvim's pane header, **Preview** appears while nvim's file is markdown, an
 image or an SVG. The preview takes nvim's exact place: markdown rendered, an
 image fitted. **Source** (**nvim** for an image) swaps nvim back, unsaved
-edits and all. The preview reloads when its file is saved, and an image
-opened any way opens its preview.
+edits and all. `cmd-shift-v` (Windows: `alt-shift-v`, the command
+`herdr-nvim.preview`) does the same from the keyboard, from any pane of the
+tab. The preview reloads when its file is saved, and an image opened any way
+opens its preview.
 
 ```` ```mermaid ```` blocks in markdown are drawn as diagrams, with nothing to
 install: herdr-nvim draws them itself with
