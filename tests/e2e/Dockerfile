@@ -129,7 +129,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       mesa-vulkan-drivers libvulkan1 libegl1 libgl1-mesa-dri \
       libxcb1 libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libfontconfig1 libfreetype6 \
  && rm -rf /var/lib/apt/lists/*
-ARG HERDR_APP=0.1.18
+ARG HERDR_APP=0.1.21
 ARG HERDR_CORE=0.1.23
 RUN case "$TARGETARCH" in arm64) a=aarch64;; amd64) a=x86_64;; esac \
  && mkdir -p /opt/herdr \
