@@ -221,8 +221,9 @@ LazyVim's `<leader>E`, `<leader>fe` and `<leader>fE` show the tree too.
 - **`nvim` not found:** nvim's pane says so and waits for Enter, naming what
   to fix: set `nvim_bin` under `[sidebar]` to nvim's full path (`command -v
   nvim` prints it) when the PATH the app passed on has no nvim. A
-  Homebrew-installed nvim is found either way — the common Homebrew prefixes
-  (macOS and Linux) are prepended to the PATH nvim is started with.
+  Homebrew-installed nvim is found either way: the common Homebrew prefixes
+  (macOS and Linux) are added to that PATH where missing. The PATH's own order
+  is kept, so an older nvim on it can come first; `nvim_bin` overrides that.
 - **After an upgrade:** running nvims keep the old version until their pair
   is closed and opened again (one with unsaved work is kept, with a toast).
 

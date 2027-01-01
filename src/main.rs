@@ -57,8 +57,9 @@ fn deadline(after: std::time::Duration) {
 
 fn main() {
     stdio_inherit::keep_std_handles_to_self();
-    // Prepend common install locations to PATH so `nvim`/`herdr` resolve even
-    // when herdr launched us with a minimal PATH (e.g. GUI-started on macOS).
+    // Add the common install locations PATH lacks, keeping its own order, so
+    // `nvim`/`herdr` resolve even when herdr launched us with a minimal PATH
+    // (e.g. GUI-started on macOS).
     // Must happen before anything spawns a child or a thread.
     path::augment_path();
     // The app's launcher and terminals pass the app context in argv; from
