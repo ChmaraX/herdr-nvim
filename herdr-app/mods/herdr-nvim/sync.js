@@ -86,7 +86,8 @@ export class Sync {
       for (;;) {
         const command = await nextCommand();
         // `reveal:<tab>` / `toggle:<tab>` come from that tab's nvim
-        // (`app-reveal`): only for the tab on screen (the panel is the
+        // (`app-reveal`), `files:<tab>` from cmd-e pressed in that tab
+        // (main.js): only for the tab on screen (the panel is the
         // window's), never for one the person has left meanwhile. A swap
         // names its tab and may be for any (`open --tab` of an image).
         const [verb, tab] = command.split(":");

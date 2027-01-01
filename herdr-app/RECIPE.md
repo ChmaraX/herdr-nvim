@@ -253,9 +253,9 @@ The tree's keys (LazyVim's Snacks explorer defaults; `?` lists them):
   - a floating 0×0 block (`role: "sync"`), always rendered: the controller
     (`sync.js`) that keeps the panel and each tab's nvim pane together, and
     takes the commands `herdr-nvim.pick`, `.reveal`, `.toggle`,
-    `.swap:<tab>:<file>`, `.files`, `.welcome` and `.uninstall`;
+    `.swap:<tab>:<file>`, `.files:<tab>`, `.welcome` and `.uninstall`;
   - an overlay (`mod.open:herdr-nvim`, `cmd-e` / `alt-e`): asks the controller
-    for the pair (`herdr-nvim.files`), then closes;
+    for the pair (`herdr-nvim.files:<tab>`), then closes;
   - props `{preview}`: the preview pane; `{bar}`: the picker's title bar;
     `{card}` and `{dialog}`: the cards and the tree's prompts.
 - **The preview's cache** (`mods/herdr-nvim/.cache`, `preview.js`): images

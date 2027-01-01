@@ -15,7 +15,7 @@
 //   {bar}: the title of cmd-o's picker (pick.js); with props {card}: the
 //   welcome and "Neovim is needed" (card.js);
 // - an overlay, `mod.open:herdr-nvim` (cmd-e): asks the controller for the
-//   pair (`herdr-nvim.files`; nvim alone with `tree = "nvim"`), then closes;
+//   pair (`herdr-nvim.files:<tab>`; nvim alone with `tree = "nvim"`), then closes;
 //   without the slot in this layout, it toggles the tab's nvim alone. On a
 //   tab whose nvim is behind another pane's zoom, it shows nvim instead
 //   (`unhideNvim`), and the native tree beside it.
@@ -51,7 +51,7 @@ export default class HerdrNvim extends View {
         const nvimOnly = (await treeMode()) === "nvim";
         if (unhidden) {
           if (!nvimOnly && p && !p.files) showFiles(p);
-        } else if (p || nvimOnly) run("herdr-nvim.files");
+        } else if (at && (p || nvimOnly)) run(`herdr-nvim.files:${at.tab}`);
         else await nvim("toggle", [], at);
         closeOverlay(overlay);
       });
