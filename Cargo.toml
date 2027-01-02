@@ -1,6 +1,6 @@
 [package]
 name = "herdr-nvim"
-version = "1.4.0"
+version = "1.4.1"
 edition = "2021"
 # std::fs::File::lock (the daemon start lock, the install locks).
 rust-version = "1.89"

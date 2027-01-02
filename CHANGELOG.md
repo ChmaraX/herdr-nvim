@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.1](https://github.com/ChmaraX/herdr-nvim/compare/v1.4.0...v1.4.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **path:** keep the inherited PATH order in the sidebar's nvim ([#116](https://github.com/ChmaraX/herdr-nvim/issues/116)) ([9d4e543](https://github.com/ChmaraX/herdr-nvim/commit/9d4e543e3e384315783a317252c74cbb87f12b50))
+
 ## [1.4.0](https://github.com/ChmaraX/herdr-nvim/compare/v1.3.1...v1.4.0) (2026-12-07)
 
 
