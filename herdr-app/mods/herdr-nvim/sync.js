@@ -474,7 +474,7 @@ export class Sync {
       let terminal = nvimPanes(f.tab)[0];
       // A preview in nvim's place: the tree beside it, the keyboard stays.
       if (!terminal && previewPane(f.tab)) {
-        if (!p.files) this.panelTo(true, () => showFiles(p));
+        this.panelTo(true, () => showFiles(p));
         this.prev = { tab: f.tab, files: true, other: false, nvim: true };
         return;
       }
@@ -484,7 +484,9 @@ export class Sync {
       // On nvim's file, on purpose: the tree otherwise keeps the selection
       // where the person left it (an empty path: nvim's current file).
       setShared("herdr-nvim.reveal", { tab: f.tab, path: "", n: (shared("herdr-nvim.reveal")?.n ?? 0) + 1 });
-      if (!p.files) this.panelTo(true, () => showFiles(p));
+      // Sent even when `p` says so already, as in `files`: our own hide may
+      // not be done yet.
+      this.panelTo(true, () => showFiles(p));
       this.prev = { tab: f.tab, files: true, other: false, nvim: true };
       this.pendingFocus = { terminal, since: shared("herdr-nvim.tree-laid-out") ?? 0, shown: p.files };
     } finally {
