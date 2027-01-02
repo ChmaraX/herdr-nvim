@@ -91,28 +91,80 @@ shows nothing, and the layouts match `$out\layouts-before`.
 
 ## 7. WSL mode (facts W1 to W11)
 
-Nothing of this was ever run on a real machine. With herdr-nvim installed on
-Windows (step 1), set Settings › Machines › This computer to a distro with
-Neovim 0.10+, restart the app, and make a space on a repo under `/home`.
+Nothing of this was ever run on a real machine, and no release has it yet: both
+sides are built from a checkout. Two checks decide everything. If one fails,
+stop and send its output:
 
-1. Before the distro has herdr-nvim, press `alt-e`: a toast says it is not
-   installed in that distro. Screenshot.
-2. In a terminal of that space, keep the output of:
+- **Check 1** (a minute, nothing to build): `herdr-app.exe` answers from inside
+  the distro.
+- **Check 2** (after the two builds): `alt-e` opens nvim and the tree.
+
+Keep every output, and a screenshot of each thing seen.
+
+1. **Check 1.** With the Herdr app open, in any terminal of the distro:
    ```sh
-   command -v herdr-app.exe hc wslpath; echo "$PATH"
+   command -v herdr-app.exe wslpath; echo "$PATH"
    cmd.exe /d /c echo %USERPROFILE%
    herdr-app.exe status
-   curl -fsSL https://raw.githubusercontent.com/ChmaraX/herdr-nvim/<ref>/install.sh | sh -s -- --app
-   ls -l ~/.local/bin/herdr-nvim; ~/.local/bin/herdr-nvim daemons
    ```
-   The release under test must have a Linux app bundle with this change
-   (`--version <tag>` or `--bundle <file>` picks one).
-3. Press `alt-e`: nvim and the tree open on the repo. Open a file from the
-   tree, `alt-o` after an agent edited one, Preview a Markdown file with a
-   ```` ```mermaid ```` block and an image, `<leader>e` in nvim, `o` on a file in
-   the tree (the system's app). Screenshot each.
-4. Leave an unsaved buffer, run the distro install again with another
-   version, and press `alt-e` twice: the toast names `alt-e` and the nvim is
-   kept. Save, press it twice again: nvim is the new one.
-5. Inside the distro, the install line with `--uninstall` after `--app`:
-   `~/.local/bin/herdr-nvim` is gone. Then step 6 on Windows.
+   `status` must print JSON.
+2. Install first:
+   - Windows: Git, Rust 1.95+ ([rustup](https://rustup.rs); `rustup update` if
+     you have an older one), Build Tools for Visual Studio with "Desktop
+     development with C++", Neovim 0.10+;
+   - the distro: Git, a C compiler (Ubuntu: `sudo apt install build-essential
+     git curl`), Rust 1.95+ (rustup again, inside the distro), Neovim 0.10+
+     (Ubuntu 24.04's own is too old; the install below offers to get one).
+3. Windows, in PowerShell, with the app open and This computer still Windows
+   (`$pr`, and `pr` in step 5: the pull request's number in place of 0):
+   ```powershell
+   $pr = 0
+   git clone https://github.com/ChmaraX/herdr-nvim "$env:USERPROFILE\herdr-nvim-test"
+   cd "$env:USERPROFILE\herdr-nvim-test"
+   git fetch origin "pull/$pr/head"; git switch --detach FETCH_HEAD
+   $env:CARGO_PROFILE_RELEASE_LTO = "false"   # a faster build, in less memory
+   cargo build --release
+   .\target\release\herdr-nvim.exe app-install
+   ```
+4. Set Settings › Machines › This computer to the distro, restart the app (it
+   offers to install herdr-core there: yes), and make a space on a repo under
+   `/home`. Press `alt-e`: a toast says herdr-nvim is not installed in that
+   distro.
+5. The distro, in a terminal of that space (a second checkout, not the one
+   under `/mnt/c`):
+   ```sh
+   pr=0
+   git clone https://github.com/ChmaraX/herdr-nvim ~/herdr-nvim-test
+   cd ~/herdr-nvim-test
+   git fetch origin "pull/$pr/head" && git switch --detach FETCH_HEAD
+   CARGO_PROFILE_RELEASE_LTO=false cargo build --release
+   target/release/herdr-nvim app-install
+   command -v hc; ls -l ~/.local/bin/herdr-nvim; ~/.local/bin/herdr-nvim daemons
+   ```
+   Restart the app. Don't skip it: the tree that failed in step 4 stays on "No
+   folder" until then, and the app may not have `~/.local/bin` on its PATH yet.
+6. **Check 2.** Press `alt-e` in that space: nvim and the tree open on the repo.
+7. The rest: open a file from the tree, `alt-o` after an agent edited one,
+   Preview a Markdown file with a ```` ```mermaid ```` block and an image,
+   `<leader>e` in nvim, `o` on a file in the tree (the system's app).
+8. An upgrade: leave an unsaved buffer in nvim, then in the distro's checkout
+   ```sh
+   echo '-- another version' >> plugin/herdr-nvim.lua
+   target/release/herdr-nvim app-install
+   ```
+   and press `alt-e` twice: a toast names `alt-e`, and the nvim is kept with its
+   unsaved text. (Saved and reopened, it still isn't replaced: a bug older than
+   WSL mode, seen on Linux too.) Save or discard the text.
+9. Back to the release, the distro first, with the app open:
+   ```sh
+   cd ~/herdr-nvim-test && target/release/herdr-nvim app-install --uninstall
+   ls ~/.local/bin/herdr-nvim   # gone
+   cd && rm -rf ~/herdr-nvim-test
+   ```
+   Nothing takes its place there: the released version has no WSL mode. Then set
+   This computer back to Windows, restart the app, and in PowerShell install the
+   release over the test build:
+   ```powershell
+   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ChmaraX/herdr-nvim/main/install.ps1))) -App
+   cd $env:USERPROFILE; Remove-Item -Recurse -Force herdr-nvim-test
+   ```
