@@ -4,6 +4,9 @@
 # LLM, recorded with VHS) and the Herdr desktop app (its Linux release on a
 # virtual X display, with the app mod installed from the worktree).
 # Runs on the host; everything herdr-related happens inside the container.
+# The box writes only inside itself (/proof is its own folder). What is kept
+# comes out by `docker cp` into a folder the host has just made, and only plain
+# files of it stay.
 # See tests/e2e/README.md.
 set -euo pipefail
 
@@ -38,11 +41,11 @@ Usage:
       herdr-nvim, start herdr with the plugin linked. Prints "ready" when done.
       If the worktree's Cargo.toml/Cargo.lock differ from main's, first builds
       (once per lockfile) hnv-box:deps-<hash>: main's image plus its crates.
-      Proof dir: $HNV_BOX_PROOF_DIR/<item>/ (mounted at /proof).
+      Proof dir: $HNV_BOX_PROOF_DIR/<item>/.
   box record <item> <tape> [--run NAME] [--replace] [--allow-dirty] [--keep-session] [--timeout SEC]
       Run a VHS tape inside the box. Output/Screenshot paths in the tape are
-      relative to the run dir: /proof/<NAME>/ with --run (e.g. before, after),
-      else /proof. The tape (and smoke/_start.tape) is copied to <run dir>/tapes/.
+      relative to the run dir: <proof>/<NAME>/ with --run (e.g. before, after),
+      else <proof>. The tape (and smoke/_start.tape) is copied to <run dir>/tapes/.
       The run dir gets .worktree-rev (commit, "(dirty)"), versions.txt, and
       scenario.json. Existing run dirs are refused unless --replace is passed.
       before/after proof runs require a clean worktree unless --allow-dirty is
@@ -63,7 +66,7 @@ Usage:
   box reset <item> | box sync <item>
       Recreate the box container (fresh herdr/herdr-nvim/pi state and ~/demo;
       the cargo target volume is kept), rebuild herdr-nvim from the worktree,
-      restart herdr. Re-stamps /proof/.worktree-rev and /proof/versions.txt.
+      restart herdr. Re-stamps <proof>/.worktree-rev and <proof>/versions.txt.
   box test <item> [cargo|lua]
       Run the repo's tests inside the box (default: both): cargo test
       --offline (target: /cargo-target/test in the box's volume) and the lua
@@ -143,9 +146,48 @@ box_ids() { # box_ids ps|volume
 mount_src() {
   docker inspect -f "{{range .Mounts}}{{if eq .Destination \"$2\"}}{{.Source}}{{end}}{{end}}" "$(cname "$1")" 2>/dev/null || true
 }
-# Host proof dir of <item>: whatever its container mounts at /proof (boxes
-# made with another HNV_BOX_PROOF_DIR keep working), else the default.
-proof_dir() { local p; p=$(mount_src "$1" /proof); echo "${p:-$PROOF_ROOT/$1}"; }
+# Host proof dir of <item>: the one its container was made with (boxes made
+# with another HNV_BOX_PROOF_DIR keep working), else the default.
+PROOF_LABEL=hnv.proof
+proof_dir() {
+  local p; p=$(docker inspect -f "{{index .Config.Labels \"$PROOF_LABEL\"}}" "$(cname "$1")" 2>/dev/null || true)
+  [ -n "$p" ] || p=$(mount_src "$1" /proof)
+  echo "${p:-$PROOF_ROOT/$1}"
+}
+# Was the box made by a version of this script that mounted /proof?
+shares_proof() { [ -n "$(mount_src "$1" /proof)" ]; }
+
+# plain_only <dir>: only folders and plain files stay in what came from a box.
+plain_only() {
+  if [ -L "$1" ] || [ ! -d "$1" ]; then rm -f "$1"; info "left out, not a folder: $1"; return; fi
+  find "$1" -type d ! -perm -700 -exec chmod u+rwx {} \;
+  find "$1" ! -type d \( ! -type f -o -links +1 \) -print -delete | LC_ALL=C tr -cd '[:print:]\n' | sed 's/^/box: left out, not a plain file: /' >&2 \
+    || die "couldn't go through $1"
+  find "$1" -type f ! -perm -600 -exec chmod u+rw {} +
+}
+# take_out <item> <folder in the box> <new host dir>: docker cp copies a link
+# as a link. Fails when there is nothing to take.
+take_out() {
+  docker cp -q "$(cname "$1"):$2" "$3" 2>/dev/null || { rm -rf "$3"; return 1; }
+  plain_only "$3"
+  [ -d "$3" ]
+}
+# put_in <item> <path in the box>: stdin into a file there, as the box's user.
+put_in() { docker exec -i "$(cname "$1")" sh -c 'mkdir -p "$(dirname "$1")" && cat >"$1"' _ "$2"; }
+
+# The logs programs in the box write, beside the host's own in <proof>/logs.
+BOX_LOGS="cargo-build.log herdr-server.out mock-llm.jsonl mock-llm.out plugin-link.log"
+pull_logs() { # pull_logs <item>
+  local logs tmp f; logs="$(proof_dir "$1")/logs"
+  ! shares_proof "$1" || return 0
+  mkdir -p "$logs"; tmp=$(mktemp -d)
+  if take_out "$1" /proof/logs "$tmp/logs"; then
+    for f in $BOX_LOGS; do [ ! -f "$tmp/logs/$f" ] || mv -f "$tmp/logs/$f" "$logs/$f"; done
+  fi
+  rm -rf "$tmp"
+}
+# The commit the box last built (box-start notes it there).
+built_rev() { docker exec "$(cname "$1")" cat /proof/.last-build-rev 2>/dev/null | head -c 100 | LC_ALL=C tr -cd '[:alnum:] ()' || true; }
 
 # stamp <item> <worktree> <dir>: record what a build/recording came from.
 # <dir>/.worktree-rev = worktree HEAD (+ "(dirty)"); git stays on the host.
@@ -157,7 +199,7 @@ stamp() {
   write_versions "$item" "$dir/versions.txt"
 }
 # Worktree mounted at /work in <item>'s box.
-box_worktree() { local w; w=$(mount_src "$1" /work); [ -n "$w" ] || w=$(cat "$(proof_dir "$1")/.worktree-path" 2>/dev/null || true); echo "$w"; }
+box_worktree() { mount_src "$1" /work; }
 
 worktree_rev() {
   local wt=$1 dirty=""
@@ -244,14 +286,19 @@ prune_deps() {
 create_container() { # create_container <item> <worktree> <proof> [cpus] [memory]
   local item=$1 wt=$2 proof=$3 cpus=${4:-$DEFAULT_CPUS} mem=${5:-$DEFAULT_MEMORY} img
   img=$(deps_image "$wt")
+  [ ! -L "$proof" ] || die "$proof is a link; refusing to write through it"
+  mkdir -p "$proof"
+  plain_only "$proof"
+  mkdir -p "$proof/logs" "$proof/tapes"
   docker volume create --label "$LABEL" --label "hnv.item=$item" "$(vname "$item")" >/dev/null
   docker run -d --name "$(cname "$item")" --hostname "$item" \
-    --label "$LABEL" --label "hnv.item=$item" \
+    --label "$LABEL" --label "hnv.item=$item" --label "$PROOF_LABEL=$proof" \
     --network none --cpus "$cpus" --memory "$mem" --pids-limit 4096 --shm-size 1g \
     --mount "type=bind,src=$wt,dst=/work,readonly" \
-    --mount "type=bind,src=$proof,dst=/proof" \
     --mount "type=volume,src=$(vname "$item"),dst=/cargo-target" \
     "$img" >/dev/null
+  worktree_rev "$wt" | put_in "$item" /proof/.worktree-rev
+  [ ! -f "$proof/scenario.json" ] || put_in "$item" /proof/scenario.json <"$proof/scenario.json"
 }
 
 recreate_container() { # recreate_container <item>
@@ -261,11 +308,14 @@ recreate_container() { # recreate_container <item>
     is_box "$c" || die "recreate: $c is not a box container; refusing to remove it"
     docker rm -f "$c" >/dev/null
   fi
-  mkdir -p "$proof/logs"
-  echo "$wt" > "$proof/.worktree-path"
   create_container "$item" "$wt" "$proof"
 }
 
+# A box that is up. Any but one that is about to be made anew must also have its own /proof.
+need_box() {
+  require_running "$1"
+  ! shares_proof "$1" || die "box '$1' was made by an older version of this script; make it anew: box sync $1"
+}
 require_running() {
   local c; c=$(cname "$1")
   is_box "$c" || die "no box '$1' (run: box up $1 <worktree>; list: box ls)"
@@ -334,15 +384,18 @@ cmd_up() {
   fi
 
   local proof="$PROOF_ROOT/$item"
-  mkdir -p "$proof/logs" "$proof/tapes"
+  [ ! -L "$proof" ] || die "up: $proof is a link; refusing to write through it"
+  mkdir -p "$proof"; plain_only "$proof"
   if [ -n "$scenario" ]; then cp "$scenario" "$proof/scenario.json"; else rm -f "$proof/scenario.json"; fi
-  echo "$wt" > "$proof/.worktree-path"
 
   local t0=$SECONDS
   create_container "$item" "$wt" "$proof" "$cpus" "$mem"
   stamp "$item" "$wt" "$proof"
   info "started $c (network none, $cpus cpus, $mem); building herdr-nvim from $wt @ $(cat "$proof/.worktree-rev")"
-  if ! docker exec "$c" box-start 2>&1 | tee "$proof/logs/box-start.log"; then
+  local rc=0
+  docker exec "$c" box-start 2>&1 | tee "$proof/logs/box-start.log" || rc=1
+  pull_logs "$item"
+  if [ $rc != 0 ]; then
     die "up: in-box setup failed (log: $proof/logs/box-start.log). Fix and rerun: box exec $item -- box-start"
   fi
   info "ready: box '$item' in $((SECONDS - t0))s. proof dir: $proof"
@@ -366,72 +419,79 @@ cmd_record() {
     || die "record: invalid run name '$run' (e.g. before, after)"
   need_docker; require_running "$item"
   lock_box "$item" "record ${run:-$(basename "$tape")}"
-  local proof wt rev name tag final tmp cwd marker
-  proof=$(proof_dir "$item"); wt=$(box_worktree "$item")
+  [ $keep = 0 ] || need_box "$item"
+  local proof wt rev name tag final tmp in_box c rc=0
+  proof=$(proof_dir "$item"); wt=$(box_worktree "$item"); c=$(cname "$item")
   [ -n "$wt" ] && [ -d "$wt" ] || die "record: cannot determine worktree for '$item'"
   if [[ "$run" =~ ^(before|after)$ ]] && worktree_dirty "$wt" && [ $allow_dirty = 0 ]; then
     die "record: --run $run requires a clean worktree; pass --allow-dirty to record and save git diff HEAD"
   fi
   name=$(basename "$tape"); tag="${run:+$run-}$name"
-  mkdir -p "$proof/logs"
-  if [ -n "$run" ]; then
-    final="$proof/$run"
-    [ ! -e "$final" ] || [ $replace = 1 ] || die "record: run '$run' already exists; pass --replace to overwrite"
-    tmp=$(mktemp -d "$proof/.${run}.tmp.XXXXXX")
-  else
-    final="$proof"; tmp="$proof"
-  fi
-  mkdir -p "$tmp/tapes"
+  final="$proof${run:+/$run}"
+  [ -z "$run" ] || [ ! -e "$final" ] || [ $replace = 1 ] || die "record: run '$run' already exists; pass --replace to overwrite"
 
   if [ $keep = 0 ]; then
     info "recreating box '$item' for a fresh recording"
     recreate_container "$item"
-    docker exec "$(cname "$item")" box-start >"$proof/logs/reset.log" 2>&1 \
-      || { cat "$proof/logs/reset.log" >&2; [ -n "$run" ] && rm -rf "$tmp"; die "record: resetting the box failed"; }
+    docker exec "$c" box-start >"$proof/logs/reset.log" 2>&1 \
+      || { pull_logs "$item"; cat "$proof/logs/reset.log" >&2; die "record: resetting the box failed"; }
   else
     rev=$(worktree_rev "$wt")
-    if [ "$(cat "$proof/.last-build-rev" 2>/dev/null || true)" != "$rev" ]; then
+    if [ "$(built_rev "$item")" != "$rev" ]; then
       info "worktree changed since last build; rebuilding herdr-nvim without wiping session"
       echo "$rev" > "$proof/.worktree-rev"
-      docker exec "$(cname "$item")" box-start >"$proof/logs/rebuild.log" 2>&1 \
-        || { cat "$proof/logs/rebuild.log" >&2; [ -n "$run" ] && rm -rf "$tmp"; die "record: rebuild failed"; }
+      put_in "$item" /proof/.worktree-rev <"$proof/.worktree-rev"
+      docker exec "$c" box-start >"$proof/logs/rebuild.log" 2>&1 \
+        || { pull_logs "$item"; cat "$proof/logs/rebuild.log" >&2; die "record: rebuild failed"; }
     fi
   fi
 
+  # $tmp/ours: what the host knows of the run. $tmp/out: what the tape made.
   rev=$(worktree_rev "$wt")
-  echo "$rev" > "$tmp/.worktree-rev"
-  write_versions "$item" "$tmp/versions.txt"
-  copy_active_scenario "$item" "$tmp"
+  tmp=$(mktemp -d "$proof/.record.tmp.XXXXXX")
+  mkdir -p "$tmp/ours/tapes"
+  echo "$rev" > "$tmp/ours/.worktree-rev"
+  write_versions "$item" "$tmp/ours/versions.txt"
+  copy_active_scenario "$item" "$tmp/ours"
   if [ $allow_dirty = 1 ] && worktree_dirty "$wt"; then
-    git -C "$wt" diff HEAD > "$tmp/git-diff-head.patch" || true
-    git -C "$wt" ls-files --others --exclude-standard > "$tmp/untracked-files.txt" || true
+    git -C "$wt" diff HEAD > "$tmp/ours/git-diff-head.patch" || true
+    git -C "$wt" ls-files --others --exclude-standard > "$tmp/ours/untracked-files.txt" || true
   fi
-  cp "$BOX_DIR"/smoke/_*.tape "$tmp/tapes/" 2>/dev/null || true
-  local d; d=$(cd "$(dirname "$tape")" && pwd)
-  [ "$d" = "$BOX_DIR/smoke" ] || cp "$d"/_*.tape "$tmp/tapes/" 2>/dev/null || true
-  cp "$tape" "$tmp/tapes/$name"
-  cwd="/proof${run:+/$(basename "$tmp")}"; [ -z "$run" ] && cwd="/proof"
-  marker=$(mktemp); sleep 1
+  cp "$BOX_DIR"/smoke/_*.tape "$tmp/ours/tapes/" 2>/dev/null || true
+  local d f; d=$(cd "$(dirname "$tape")" && pwd)
+  [ "$d" = "$BOX_DIR/smoke" ] || cp "$d"/_*.tape "$tmp/ours/tapes/" 2>/dev/null || true
+  cp "$tape" "$tmp/ours/tapes/$name"
+  in_box="/proof/${run:-_record}"
+  docker exec "$c" rm -rf "$in_box"
+  for f in "$tmp/ours/tapes"/*; do put_in "$item" "$in_box/tapes/$(basename "$f")" <"$f"; done
   info "recording $name in box '$item'${run:+ (run $run)} from $wt @ $rev (timeout ${timeout}s)"
-  local rc=0
-  docker exec -w "$cwd" "$(cname "$item")" timeout "$timeout" vhs "tapes/$name" >"$proof/logs/vhs-$tag.log" 2>&1 || rc=$?
+  docker exec -w "$in_box" "$c" timeout "$timeout" vhs "tapes/$name" >"$proof/logs/vhs-$tag.log" 2>&1 || rc=$?
+  pull_logs "$item"
   if [ "$rc" -ne 0 ]; then
     tail -20 "$proof/logs/vhs-$tag.log" >&2
-    rm -f "$marker"; [ -n "$run" ] && rm -rf "$tmp"
+    rm -rf "$tmp"
     die "record: vhs failed (exit $rc; 124 = timeout). Full log: $proof/logs/vhs-$tag.log"
   fi
-  sleep 1
-  if [ -n "$run" ]; then
-    [ $replace = 1 ] && rm -rf "$final"
-    mv "$tmp" "$final"
-  fi
+  take_out "$item" "$in_box" "$tmp/out" || { rm -rf "$tmp"; die "record: couldn't copy the run out of the box"; }
+  for f in $(ls -A "$tmp/ours"); do rm -rf "${tmp:?}/out/$f"; done
+  [ -z "$run" ] || rm -rf "$final"
+  mkdir -p "$final"
+  cp -R "$tmp/ours/." "$final/"
+  : >"$tmp/made"
+  for f in "$tmp/out"/*; do
+    [ -e "$f" ] || continue
+    d="$final/$(basename "$f")"
+    # Without --run the proof dir is the run dir: its logs and other runs stay as they are.
+    if [ "$d" -ef "$proof/logs" ] || [ -e "$d/.worktree-rev" ]; then info "left out, the name is taken: $d"; continue; fi
+    rm -rf "$d"; mv "$f" "$d"
+    find "$d" -type f >>"$tmp/made"
+  done
   echo "$rev" > "$proof/.worktree-rev"
   write_versions "$item" "$proof/versions.txt"
-  echo "$rev" > "$proof/.last-build-rev"
   info "stamp: $final/.worktree-rev = $(cat "$final/.worktree-rev"); versions: $final/versions.txt"
   info "artifacts:"
-  find "$final" -type f -newer "$marker" -not -path '*/logs/*' -not -path '*/tapes/*' | sort
-  rm -f "$marker"
+  sort "$tmp/made"
+  rm -rf "$tmp"
 }
 
 # reset, and sync (the contract's name): /work is a live read-only mount, so
@@ -443,14 +503,15 @@ cmd_reset() {
   local proof wt; proof=$(proof_dir "$item"); wt=$(box_worktree "$item")
   recreate_container "$item"
   stamp "$item" "$wt" "$proof"
-  docker exec "$(cname "$item")" box-start
-  worktree_rev "$wt" > "$proof/.last-build-rev"
+  local rc=0; docker exec "$(cname "$item")" box-start || rc=$?
+  pull_logs "$item"
+  return $rc
 }
 
 cmd_test() {
   local item="${1:-}" what="${2:-all}"; check_item "$item"
   case "$what" in all|cargo|lua) ;; *) die "test: usage: box test <item> [cargo|lua]";; esac
-  need_docker; require_running "$item"
+  need_docker; need_box "$item"
   local proof c rc=0; proof=$(proof_dir "$item"); c=$(cname "$item")
   mkdir -p "$proof/logs"
   # /work is read-only and, for a git worktree, its .git points at a host
@@ -508,7 +569,7 @@ report_failures() {
 }
 
 cmd_typecheck() {
-  local item="${1:-}"; check_item "$item"; need_docker; require_running "$item"
+  local item="${1:-}"; check_item "$item"; need_docker; need_box "$item"
   lock_box "$item" typecheck
   # Only reads /work, so it runs there (no snapshot). CI runs no clippy.
   info "cargo fmt --check in box '$item'"
@@ -529,8 +590,8 @@ scene_side() {
 
 # A scene: a fresh box, then setup, play (filmed), check (image/bin/box-scene).
 # The run dir is on the host, outside every mount of the box: the box's output
-# comes out by docker cp (links copied as links), then links are removed, so
-# nothing the box wrote can point the host (or the factory) at a host file.
+# comes out by take_out, so nothing it wrote can point the host (or the
+# factory) at a host file.
 cmd_scene() {
   local item="${1:-}" scene="${2:-}"; shift 2 || die "scene: usage: box scene <item> <scene.sh> --run NAME [--replace]"
   local run="" replace=0 allow_dirty=0
@@ -557,7 +618,7 @@ cmd_scene() {
   local p; for p in "$PROOF_ROOT" "$PROOF_ROOT/_scenes" "$PROOF_ROOT/_scenes/$item" "$dir"; do
     [ ! -L "$p" ] || die "scene: $p is a link; refusing to write through it"
   done
-  rm -rf "$dir"; mkdir -p "$dir/box"
+  rm -rf "$dir"; mkdir -p "$dir"
   rev=$(worktree_rev "$wt"); echo "$rev" >"$dir/.worktree-rev"
   if worktree_dirty "$wt"; then git -C "$wt" diff HEAD >"$dir/git-diff-head.patch" || true; fi
   cp "$scene" "$dir/scene.sh"
@@ -565,10 +626,10 @@ cmd_scene() {
   info "scene $run ($side side) in box '$item': fresh box from $wt @ $rev"
   recreate_container "$item"
   write_versions "$item" "$dir/versions.txt"
-  if ! docker exec "$c" box-start >"$dir/box/box-start.log" 2>&1; then
-    rc=3; echo "[scene] the box did not start (herdr-nvim build or herdr): see box-start.log" >"$dir/box/run.log"
+  if ! docker exec "$c" box-start >"$dir/box-start.log" 2>&1; then
+    rc=3; mkdir "$dir/box"; echo "[scene] the box did not start (herdr-nvim build or herdr): see box-start.log" >"$dir/box/run.log"
   else
-    echo "$rev" >"$proof/.last-build-rev"; echo "$rev" >"$proof/.worktree-rev"
+    echo "$rev" >"$proof/.worktree-rev"
     # The runner and each side's helpers of this checkout (the trusted one),
     # not the image's: a box from an older image runs today's.
     docker exec "$c" mkdir -p /tmp/scene/tapes /tmp/scene/bin /tmp/scene/app/e2e
@@ -579,12 +640,10 @@ cmd_scene() {
     docker cp -q "$BOX_DIR/image/app/." "$c:/tmp/scene/app/"
     local f; for f in lib.sh probe.py; do docker cp -q "$REPO_DIR/herdr-app/e2e/$f" "$c:/tmp/scene/app/e2e/$f"; done
     docker exec "$c" bash /tmp/scene/box-scene /tmp/scene "$side" || rc=$?
-    rm -rf "$dir/box.tmp"; docker cp -q "$c:/tmp/scene/box" "$dir/box.tmp" 2>/dev/null || info "scene: the run wrote nothing to pull"
-    if [ -d "$dir/box.tmp" ]; then
-      find "$dir/box.tmp" -type l -print -delete | sed 's/^/box: removed a link the box made: /' >&2
-      cp -R "$dir/box.tmp/." "$dir/box/"; rm -rf "$dir/box.tmp"
-    fi
+    take_out "$item" /tmp/scene/box "$dir/box" || { info "scene: the run wrote nothing to pull"; mkdir -p "$dir/box"; }
   fi
+  rm -rf "$dir/box/box-start.log"; mv "$dir/box-start.log" "$dir/box/box-start.log"
+  pull_logs "$item"
   echo "scene: $dir (exit $rc)"
   return $rc
 }
@@ -609,6 +668,7 @@ cmd_doctor() {
     return $rc
   fi
   ok "container: running ($c)"
+  ! shares_proof "$item" || fail "/proof: a host folder (made by an older version of this script). Make it anew: box sync $item"
 
   local wt head stamp buildstamp mounted
   wt=$(mount_src "$item" /work)
@@ -616,9 +676,9 @@ cmd_doctor() {
   if [ -n "$wt" ] && [ -d "$wt" ] && [ "$mounted" = yes ]; then
     head=$(worktree_rev "$wt")
     stamp=$(cat "$proof/.worktree-rev" 2>/dev/null || true)
-    buildstamp=$(cat "$proof/.last-build-rev" 2>/dev/null || true)
+    buildstamp=$(built_rev "$item")
     if [ "$stamp" = "$head" ]; then ok "/work: mounted from $wt at $head"; else fail "/work: HEAD is $head but $proof/.worktree-rev is ${stamp:-missing}. Restamp/rebuild: box reset $item"; fi
-    if [ "$buildstamp" = "$head" ]; then ok "build: current ($buildstamp)"; else fail "build: stale or missing (.last-build-rev=${buildstamp:-missing}, HEAD=$head). Rebuild: box reset $item"; fi
+    if [ "$buildstamp" = "$head" ]; then ok "build: current ($buildstamp)"; else fail "build: stale or missing (the box built ${buildstamp:-missing}, HEAD=$head). Rebuild: box reset $item"; fi
   else
     fail "/work: not mounted or not a herdr-nvim checkout. Recreate: box down $item && box up $item <worktree>"
   fi
@@ -658,7 +718,9 @@ cmd_scenario() {
   python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert isinstance(d.get("turns"),list), "\"turns\" must be a list"' "$file" \
     || die "scenario: '$file' is not valid scenario JSON (needs {\"turns\": [...]})"
   local proof; proof=$(proof_dir "$item")
+  ! shares_proof "$item" || die "scenario: box '$item' was made by an older version of this script; make it anew: box sync $item"
   mkdir -p "$proof"; cp "$file" "$proof/scenario.json"
+  if is_box "$(cname "$item")"; then put_in "$item" /proof/scenario.json <"$file"; fi
   info "scenario for '$item' set to $file (pi's next request uses it)"
 }
 
@@ -670,17 +732,19 @@ cmd_exec() {
     case "$1" in -t) tty=(-t); shift;; --) shift; break;; *) break;; esac
   done
   [ $# -gt 0 ] || die "exec: usage: box exec <item> [-t] -- <cmd> [args...]"
-  need_docker; require_running "$item"
+  need_docker; need_box "$item"
   exec docker exec -i ${tty[@]+"${tty[@]}"} -w /home/box "$(cname "$item")" "$@"
 }
 
 cmd_shell() {
-  local item="${1:-}"; check_item "$item"; need_docker; require_running "$item"
+  local item="${1:-}"; check_item "$item"; need_docker; need_box "$item"
   exec docker exec -it -w /home/box "$(cname "$item")" bash -l
 }
 
 cmd_logs() {
   local item="${1:-}"; check_item "$item"
+  ! shares_proof "$item" || die "logs: box '$item' was made by an older version of this script; make it anew: box sync $item"
+  if is_box "$(cname "$item")"; then pull_logs "$item"; fi
   local d; d="$(proof_dir "$item")/logs"; [ -d "$d" ] || die "logs: no logs for '$item' ($d)"
   for f in "$d"/*; do printf '==> %s <==\n' "$f"; tail -n 30 "$f"; echo; done
 }
@@ -700,6 +764,7 @@ cmd_down() {
   need_docker
   if [ "${1:-}" = --all ]; then
     local ids; ids=$(box_ids ps)
+    local id; for id in $ids; do pull_logs "$(docker inspect -f '{{index .Config.Labels "hnv.item"}}' "$id")"; done
     [ -z "$ids" ] || docker rm -f $ids >/dev/null
     local vols; vols=$(box_ids volume)
     [ -z "$vols" ] || docker volume rm $vols >/dev/null
@@ -712,6 +777,7 @@ cmd_down() {
   local c proof; c=$(cname "$item"); proof=$(proof_dir "$item")
   if docker inspect "$c" >/dev/null 2>&1; then
     is_box "$c" || die "down: $c is not a box container; refusing to remove it"
+    pull_logs "$item"
     docker rm -f "$c" >/dev/null
     info "removed $c"
   else
