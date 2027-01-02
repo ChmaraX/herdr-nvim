@@ -8,7 +8,7 @@
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
-import { focused, home, layout, nextCommand, notify, readTextFile, run, setShared, shared, spaces, theme } from "herdr";
+import { focused, home, layout, nextCommand, notify, props, readTextFile, run, setShared, shared, spaces, theme } from "herdr";
 import { previewKind } from "./preview.js";
 import { changesIn, nvim } from "./lib.js";
 import { current, findFiles, fsOp, request, systemOpen, tabOf } from "./ops.js";
@@ -596,8 +596,9 @@ export class Tree {
   }
 
   // "Files", the tab's folder, and while the root is elsewhere the way back:
-  // each step a click (or ~ / ⌫).
-  header(t) {
+  // each step a click (or ~ / ⌫). Bare (the layout asked for a frameless
+  // panel): 32 px and no separator, like the shipped `files` mod's header.
+  header(t, bare) {
     const badge = (on, label) => div().px(4).rounded(4).text_size(10).text_color(on ? t.foreground : t.dim).bg(on ? t.selected : t.background).child(label);
     const root = this.model.root, home = this.tabRoot;
     const crumb = (id, label, path, current) => div().id(id).flex_none().max_w(140).truncate().text_size(12)
@@ -619,8 +620,10 @@ export class Tree {
         crumbs.push(crumb("crumb-home", `↩ ${basename(home)}`, home, false));
       }
     }
-    return h_flex().h(42).flex_none().px(14).gap(6).items_center().border_b(1).border_color(t.border)
-      .child(div().flex_none().font_semibold().child("Files"))
+    return h_flex().h(bare ? 32 : 42).flex_none().px(14).gap(6).items_center()
+      .when(bare, (el) => el.text_size(12.5))
+      .when(!bare, (el) => el.border_b(1).border_color(t.border))
+      .child((bare ? div().font_medium() : div().font_semibold()).child("Files"))
       .child(h_flex().id("crumbs").flex_1().min_w(0).gap(4).items_center().overflow_hidden()
         .when(!crumbs.length, (el) => el.child(div().truncate().text_size(12).text_color(t.dim).child(root ? basename(root) : "")))
         .children(crumbs))
@@ -630,9 +633,10 @@ export class Tree {
 
   // While nvim's file is outside the root: its name and where a click (or
   // cmd-shift-e) takes the tree.
-  awayRow(t) {
+  awayRow(t, bare) {
     const { file, root } = this.away;
-    return h_flex().id("away").h(24).flex_none().px(14).gap(6).items_center().border_b(1).border_color(t.border)
+    return h_flex().id("away").h(24).flex_none().px(14).gap(6).items_center()
+      .when(!bare, (el) => el.border_b(1).border_color(t.border))
       .text_size(12).cursor_pointer().hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => cx.spawn(async (cx) => this.jump(file, cx)))
       .child(div().flex_none().max_w(160).truncate().text_color(t.accent).child(`↗ ${basename(file)}`))
@@ -702,6 +706,12 @@ export class Tree {
     // same nvim pane, so nvim reports its FocusGained (next to the current
     // file, which this tree watches): every such wake renders this again.
     const t = theme(), rows = this.rows(), focusedNow = this.handle.is_focused();
+    // The layout's Files block can ask for a frameless panel (`bare`, 0.1.20's
+    // `main`): herdr-nvim replaced that block, so the prop sits on the block it
+    // keeps (`props.replaces`). Bare, the tree draws like the shipped `files`
+    // mod: no rounded card, border or card background, only the accent focus
+    // line while it has the keyboard.
+    const bare = props()?.replaces?.props?.bare === true;
     this.drawnFocused = focusedNow;
     if (this.revealing && !this.filter) {
       const at = rows.findIndex((r) => r.abs === this.revealing);
@@ -719,7 +729,8 @@ export class Tree {
     }
     const empty = this.place?.machine ? `This space is on ${this.place.machine}; herdr-nvim runs nvim on this computer. Comments still work from your own nvim there, with herdr-nvim's Lua loaded.`
       : this.error ?? (this.filter ? (this.filter.query ? "No match" : "Type to find a file") : !this.model.root ? "No folder" : this.model.entries.has(this.model.root) ? "No files" : "Loading files…");
-    return v_flex().id("herdr-nvim-files").size_full().min_h(0).rounded(10).overflow_hidden()
+    return v_flex().id("herdr-nvim-files").size_full().min_h(0).overflow_hidden()
+      .when(!bare, (el) => el.rounded(10))
       // The controller hands this tree the keyboard with `pane.go`, which
       // needs it laid out: say when it is.
       // At most every 250 ms: a set redraws every mod copy in the window, and a
@@ -730,12 +741,19 @@ export class Tree {
         this.laidOutAt = now;
         setShared("herdr-nvim.tree-laid-out", (shared("herdr-nvim.tree-laid-out") ?? 0) + 1);
       })
-      .bg(t.background).border_1().border_color(focusedNow ? t.accent : t.border).text_color(t.foreground).text_size(13)
+      .when(!bare, (el) => el.bg(t.background).border_1().border_color(focusedNow ? t.accent : t.border))
+      // Bare, the tree needs its focus cue: the 1px accent line the
+      // layout's panes show (the shipped `files` mod never takes the
+      // keyboard, so it has no focus look of its own to copy). The border
+      // stays unfocused too, transparent: a border takes space, and without
+      // it the rows would move when the keyboard comes or goes.
+      .when(bare, (el) => el.border_1().border_color(focusedNow ? t.accent : "#00000000"))
+      .text_color(t.foreground).text_size(13)
       // The rows as they are at the press, not as this render saw them.
       .track_focus(this.handle).on_key_down((e, cx) => this.key(e, this.rows(), cx))
       .on_mouse_down("left", (_e, cx) => this.pressed(cx))
-      .child(this.header(t))
-      .when(Boolean(this.away), (el) => el.child(this.awayRow(t)))
+      .child(this.header(t, bare))
+      .when(Boolean(this.away), (el) => el.child(this.awayRow(t, bare)))
       .when(Boolean(this.filter), (el) => el.child(this.filterBar(t)))
       // Only the rows on screen are built (a tree can list thousands), and
       // a moved selection is scrolled into view.
@@ -747,6 +765,6 @@ export class Tree {
             .track_scroll(this.scroll).size_full()
             .on_item_click((key, cx) => this.clicked(key, cx)))
           .child(Scrollbar.vertical("herdr-nvim-tree").absolute().inset_0()))
-      .child(div().flex_none().px(12).py(6).border_t(1).border_color(t.border).text_size(11).text_color(t.dim).child(HINT));
+      .child(div().flex_none().px(12).py(6).when(!bare, (el) => el.border_t(1).border_color(t.border)).text_size(11).text_color(t.dim).child(HINT));
   }
 }

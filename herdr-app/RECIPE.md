@@ -54,8 +54,11 @@ and keeps the Neovim it downloaded (it says where).
   28px rows: chevron, the shipped `files` mod's icons, name, git mark (`A` in
   `ansi2`, `D`/`U` in `ansi1`, `M` in `blocked`). Selected row `selected`,
   hover `hover`; a 1px `border` frame with 10px corners, `accent` while the
-  tree has the keyboard. Away from the tab's folder, the header shows crumbs
-  back to it (`accent`). Footer: "? keys" in `dim`.
+  tree has the keyboard. A layout that marks its Files block `bare` (0.1.20's
+  `main`) gets the shipped `files` mod's bare look instead: no frame, and a
+  32px header; while the tree has the keyboard a 1px `accent` line marks it,
+  as the layout's panes are marked. Away from the tab's folder, the header
+  shows crumbs back to it (`accent`). Footer: "? keys" in `dim`.
 - **nvim pane**, just left of the panel, as tall as the tab; the tab's other
   panes keep their arrangement on its left. Its header reads `nvim · <file>`.
 - **Preview button** on that header while nvim's file is markdown, an image
