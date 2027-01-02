@@ -285,7 +285,7 @@ pub(crate) fn app_daemon(command: &mut Command, tab: &str, stamp: Option<String>
         command.env("COLORTERM", "truecolor");
     }
     let launcher = crate::app::env::AppEnv::from_env()
-        .map(|app| crate::app::launch_record::launcher_path(&app.home))
+        .and_then(|app| app.launcher())
         .filter(|launcher| launcher.is_file());
     if let Some(me) = launcher.or_else(|| env::current_exe().ok()) {
         command.env("HERDR_NVIM_SELF", me);

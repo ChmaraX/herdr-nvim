@@ -290,9 +290,9 @@ impl OurKeys {
         Self(serde_json::from_str(KEYS).expect("herdr-app/keys.json is JSON"))
     }
 
-    /// This OS's set.
+    /// The set of the OS the app runs on.
     fn here(&self) -> &Value {
-        &self.0[std::env::consts::OS]
+        &self.0[super::env::app_os()]
     }
 
     /// What an older install on this OS bound that this one doesn't: on
@@ -313,7 +313,7 @@ impl OurKeys {
     }
 }
 
-/// The key this OS's set binds to `action`, for messages ("press …").
+/// The key the app's OS's set binds to `action`, for messages ("press …").
 pub(crate) fn key_for(action: &str) -> String {
     OurKeys::built_in()
         .here()
@@ -365,8 +365,29 @@ fn uninstall(home: &Path, ours: &OurKeys) -> Result<()> {
     uninstall_layouts(home)
 }
 
+/// After an install: which running nvims are stale, and the parked screens
+/// (they show the nvim from before) ended.
+fn settle_running() {
+    super::stale::report_after_install();
+    match super::sidebar::end_parked(None) {
+        Ok(0) => {}
+        Ok(n) => println!("nvim: {n} parked nvim pane(s) ended; the next Files shows a new one"),
+        Err(error) => eprintln!("herdr-nvim: could not end parked nvim panes: {error:#}"),
+    }
+}
+
 pub fn setup_cmd() -> Result<()> {
     let args: Vec<String> = crate::argv::args().skip(2).collect();
+    // The install inside a WSL distro (`install::guest`): the keys and the
+    // layout are the Windows install's. It reloads no mod, so the controller
+    // is told that the screens it knows are old.
+    if args.first().is_some_and(|arg| arg == "guest") {
+        if let Err(error) = cli::app_do("herdr-nvim.installed", &json!({})) {
+            eprintln!("herdr-nvim: {error:#}; restart the app to have open nvim panes updated");
+        }
+        settle_running();
+        return Ok(());
+    }
     let home = super::env::home_from_env();
     let ours = OurKeys::load(&args)?;
     let keys = home.join("keys.json");
@@ -401,17 +422,12 @@ pub fn setup_cmd() -> Result<()> {
                 .iter()
                 .for_each(|line| println!("keys: kept yours: {line}"));
             install_layout(&home, width)?;
-            super::stale::report_after_install();
-            match super::sidebar::end_parked(None) {
-                Ok(0) => {}
-                Ok(n) => println!("nvim: {n} parked nvim pane(s) ended; the next Files shows a new one"),
-                Err(error) => eprintln!("herdr-nvim: could not end parked nvim panes: {error:#}"),
-            }
+            settle_running();
             Ok(())
         }
         Some("uninstall") => uninstall(&home, &ours),
         _ => bail!(
-            "usage: herdr-nvim app-setup check|install|uninstall [--keys <keys.json>] [--panel-width N]"
+            "usage: herdr-nvim app-setup check|install|uninstall|guest [--keys <keys.json>] [--panel-width N]"
         ),
     }
 }

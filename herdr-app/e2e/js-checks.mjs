@@ -152,6 +152,11 @@ Date.now = now;
 app.terminals = [{ address: "t9", state: "live", labels: { "herdr-nvim.sidebar": "t" } }];
 app.panes = [{ pane: "p9", terminal: "t9", tab: "t" }];
 assert.equal(sync.nvimOf("t"), true);
+// An install in a WSL distro reloads no mod: screens from before it are
+// closed, not parked and shown again.
+assert.ok(sync.fresh("t9"));
+sync.outdate();
+assert.ok(!sync.fresh("t9") && sync.fresh("t10"));
 // Parked (Files closed it: running, in no pane): not open.
 app.panes = [];
 assert.equal(sync.nvimOf("t"), false, "a parked nvim counts as open");

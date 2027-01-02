@@ -40,6 +40,27 @@ the one-line install and drives it. Settled with **app 0.1.16, core (hc)
 | 23 | The core's terminals get the PATH stored in the registry, not the app's or the core's | **Seen** (new): a terminal's PATH is the machine's and the person's PATH from the registry; `HERDR_*` variables do pass | **Fixed**: the pane said "`nvim` was not found" while the daemon (started from an `exec`, with the app's PATH) ran. `path::augment_path` appends the registry's PATH, read now, in every herdr-nvim process on Windows, so a Neovim installed while Herdr runs is found by all of them. | the run's `install` step adds Neovim to the user PATH while Herdr runs |
 | 24 | How the app writes `keys.json` and layouts | **CRLF line ends** (new) | **Fixed**: `edit_json` writes CRLF where the file had it, so an uninstall gives `keys.json` back byte for byte (it gave LF before). The install E2E seeds CRLF fixtures on Windows. | the run's `uninstall` step |
 
+## WSL mode
+
+The app on Windows with This computer = a distro (#114). Nothing here was seen
+on a real machine yet: "Docs" is the app's own mod docs (0.1.21), "Issue" the
+reporter's error, "Assumed" neither. Check them with
+[the checklist](../herdr-app/e2e/WINDOWS-CHECKLIST.md), step 7.
+
+| # | Fact | Status | What the code does |
+|---|---|---|---|
+| W1 | `settings().wsl` is the distro's name, `window().platform` stays `windows`, `appHome()` is a Windows path | Docs | `path.js` `wsl`, `windows` |
+| W2 | A mod's `exec` runs in the distro through `env --`; a missing program is exit 127 | Issue (the exit code: assumed) | `lib.js` `nvim` |
+| W3 | That `exec`'s PATH has `~/.local/bin` (the login shell's) | Assumed | `bin()` is the bare `herdr-nvim` |
+| W4 | `herdr-app.exe` is on the distro's PATH (WSL appends the Windows one) and answers `status` and `do` when started there | Assumed | `discover.rs`, `cli.rs` |
+| W5 | `WSLENV` with `HERDR_APP_HOME/p` gives it the app home as a Windows path | Assumed | `wsl.rs` `share_app_home` |
+| W6 | `cmd.exe /u /c echo %USERPROFILE%` and `wslpath -u` give the Windows home | Assumed | `wsl.rs` `app_home` |
+| W7 | `hc` on the distro's PATH talks to the core that runs the app's terminals | Assumed | `rpc.rs` |
+| W8 | `panes()[].cwd`, `watchFolder` and `readTextFile` use Linux paths for the distro's files | Docs (`cwd`: assumed) | `path.js` `canonical` |
+| W9 | `home()` is the distro's home, not the Windows one (only "~" in labels depends on it) | Assumed | `tree-view.js`, `card.js` |
+| W10 | A mod's `fs` reads what the distro wrote into the app home through `/mnt/c` | Assumed | `preview.js`, `mermaid.rs` |
+| W11 | `explorer.exe \\wsl.localhost\<distro>\…` opens a distro's file | Assumed | `ops.js` `systemOpen` |
+
 ## Rust std's extensionless resolution (row 3)
 
 Source: `library/std/src/sys/process/windows.rs`, `resolve_exe`, Rust 1.97.1

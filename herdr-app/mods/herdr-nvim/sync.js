@@ -28,7 +28,9 @@
 // open the pair if needed, then hand the tree the keyboard (`pane.go` right
 // from the tab's nvim pane, once the tree has been laid out); and
 // `herdr-nvim.toggle` (the tree key in nvim): that, or hide a tree that shows;
-// and `herdr-nvim.welcome`: the welcome card again (its keys).
+// and `herdr-nvim.welcome`: the welcome card again (its keys);
+// and `herdr-nvim.installed`: an install inside a WSL distro, which reloads no
+// mod (`outdate`).
 //
 // Each action makes the other side agree, so the next look finds nothing to
 // do: no loops. While an action runs nothing else is decided, and until the
@@ -65,7 +67,7 @@ export class Sync {
     // nvim screens already running when this build loaded (an install, an
     // app restart): they may run an older herdr-nvim, so they are closed,
     // not parked, and the next Files makes a new one (`fresh`).
-    this.before = new Set(terminals().filter((t) => t.labels?.["herdr-nvim.sidebar"]).map((t) => t.address));
+    this.outdate();
     // The config read again each second (a file read; a process only when
     // it changed): an edit of `tree` turns the Files button off or on within
     // a second. Not after `herdr-nvim.uninstall`, which put it back.
@@ -91,9 +93,15 @@ export class Sync {
         else if (verb === "toggle") await this.toggleTree(cx);
         else if (verb === "files") this.filesNvimOnly(cx);
         else if (verb === "uninstall") { this.leaving = true; filesButton(true); }
+        else if (verb === "installed") this.outdate();
         else if (verb === "welcome") await welcome({ again: true });
       }
     });
+  }
+
+  // Every nvim screen running now counts as from before the last install.
+  outdate() {
+    this.before = new Set(terminals().filter((t) => t.labels?.["herdr-nvim.sidebar"]).map((t) => t.address));
   }
 
   // What the controller knows of a tab:

@@ -75,8 +75,11 @@ Neovim up front. With options on Windows:
 In the Windows app's WSL mode (Settings › Machines › This computer = a distro)
 herdr-nvim and nvim run in the distro. Install on Windows as above, then, with
 the app open, run the `install.sh … --app` line above inside the distro too.
-Run both again to upgrade. This mode is new and not yet tried on a real
-Windows machine.
+Run both again to upgrade. To uninstall, run `install.sh … --app --uninstall`
+inside the distro first, with the app open, then `-Uninstall` on Windows: each
+takes out only its own side. This mode is new and not yet tried on a real
+Windows machine (what is unproven:
+[doc/windows-facts.md](doc/windows-facts.md#wsl-mode)).
 
 Options go after `--`:
 
@@ -213,7 +216,8 @@ LazyVim's `<leader>E`, `<leader>fe` and `<leader>fE` show the tree too.
   ~/.config/herdr-app/mods/herdr-nvim/bin/herdr-nvim daemons
   ```
 
-  `daemons stop <tab>` stops one (`--force` discards unsaved work).
+  `daemons stop <tab>` stops one (`--force` discards unsaved work). In WSL
+  mode, run `~/.local/bin/herdr-nvim daemons` inside the distro.
 - **nvim not answering:** a tab's nvim whose config gets stuck in a loop
   stops answering. `cmd-e`, a click in the tree and `cmd-o` then fail with a
   message instead of hanging: after 10 s for one that was already hung, 27 s
@@ -254,4 +258,6 @@ every OS (CI runs it on all three).
 
 How it's built and how it behaves in detail: [herdr-app/RECIPE.md](herdr-app/RECIPE.md).
 Other mods open a file in a tab's nvim with
-`<app home>/mods/herdr-nvim/bin/herdr-nvim open --tab <tab id> <file>[:line[:col]]`.
+`<app home>/mods/herdr-nvim/bin/herdr-nvim open --tab <tab id> <file>[:line[:col]]`;
+in WSL mode (`settings().wsl` is set) the program is `herdr-nvim`, on the
+distro's PATH.

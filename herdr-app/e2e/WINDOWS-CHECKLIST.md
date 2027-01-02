@@ -88,3 +88,31 @@ herdr-nvim looks the app up again; keep where the exe was before and after
 ``& ([scriptblock]::Create((irm $raw/install.ps1))) -App -Uninstall``, then
 `Compare-Object (Get-Content "$out\keys-before.json") (Get-Content "$h\keys.json")`
 shows nothing, and the layouts match `$out\layouts-before`.
+
+## 7. WSL mode (facts W1 to W11)
+
+Nothing of this was ever run on a real machine. With herdr-nvim installed on
+Windows (step 1), set Settings › Machines › This computer to a distro with
+Neovim 0.10+, restart the app, and make a space on a repo under `/home`.
+
+1. Before the distro has herdr-nvim, press `alt-e`: a toast says it is not
+   installed in that distro. Screenshot.
+2. In a terminal of that space, keep the output of:
+   ```sh
+   command -v herdr-app.exe hc wslpath; echo "$PATH"
+   cmd.exe /d /c echo %USERPROFILE%
+   herdr-app.exe status
+   curl -fsSL https://raw.githubusercontent.com/ChmaraX/herdr-nvim/<ref>/install.sh | sh -s -- --app
+   ls -l ~/.local/bin/herdr-nvim; ~/.local/bin/herdr-nvim daemons
+   ```
+   The release under test must have a Linux app bundle with this change
+   (`--version <tag>` or `--bundle <file>` picks one).
+3. Press `alt-e`: nvim and the tree open on the repo. Open a file from the
+   tree, `alt-o` after an agent edited one, Preview a Markdown file with a
+   ```` ```mermaid ```` block and an image, `<leader>e` in nvim, `o` on a file in
+   the tree (the system's app). Screenshot each.
+4. Leave an unsaved buffer, run the distro install again with another
+   version, and press `alt-e` twice: the toast names `alt-e` and the nvim is
+   kept. Save, press it twice again: nvim is the new one.
+5. Inside the distro, the install line with `--uninstall` after `--app`:
+   `~/.local/bin/herdr-nvim` is gone. Then step 6 on Windows.

@@ -11,11 +11,18 @@ use std::{
     process::{Command, Stdio},
 };
 
-/// Whether this is a WSL distro (its kernel is Microsoft's).
+/// Whether this is a WSL distro: WSL names it in the environment, and its
+/// kernel is Microsoft's (a `sudo` or a service drops the variable).
 pub fn active() -> bool {
     cfg!(target_os = "linux")
-        && fs::read_to_string("/proc/sys/kernel/osrelease")
-            .is_ok_and(|release| release.to_lowercase().contains("microsoft"))
+        && (env::var_os("WSL_DISTRO_NAME").is_some()
+            || fs::read_to_string("/proc/sys/kernel/osrelease")
+                .is_ok_and(|release| release.to_lowercase().contains("microsoft")))
+}
+
+/// Where the distro's side of an install is (`install::guest`).
+pub fn guest_dir() -> Option<PathBuf> {
+    crate::home::data_dir().map(|data| data.join("herdr-nvim").join("wsl"))
 }
 
 /// Whether `app_bin` is the Windows app's, seen from a distro.

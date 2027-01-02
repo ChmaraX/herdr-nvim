@@ -22,7 +22,7 @@ export const windows = () => window()?.platform === "windows" && !wsl();
 // herdr-nvim's launcher, which the mods run, and other mods too:
 // `<appHome>/mods/herdr-nvim/bin/herdr-nvim open --tab <tab> <file>:<line>`.
 // On Windows it is the .exe, named in full. In WSL mode it is the distro's own
-// herdr-nvim, on its PATH (src/install/guest.rs).
+// herdr-nvim, on its PATH (src/install/guest.rs), for other mods too.
 export function bin() {
   if (wsl()) return "herdr-nvim";
   return windows() ? `${appHome()}\\mods\\herdr-nvim\\bin\\herdr-nvim.exe` : `${appHome()}/mods/herdr-nvim/bin/herdr-nvim`;

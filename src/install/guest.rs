@@ -34,10 +34,9 @@ pub struct Guest {
 impl Guest {
     /// Refuses a `~/.local/bin/herdr-nvim` that isn't this install's link.
     pub fn open() -> Result<Self> {
-        let data = crate::home::data_dir().context("no home folder (HOME)")?;
         let home = crate::home::home_dir().context("no home folder (HOME)")?;
         let guest = Self {
-            dir: data.join("herdr-nvim").join("wsl"),
+            dir: crate::wsl::guest_dir().context("no home folder (HOME)")?,
             link: home.join(".local/bin").join(exe_name()),
         };
         if fs::symlink_metadata(&guest.link).is_ok() && !guest.linked() {

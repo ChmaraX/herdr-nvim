@@ -135,7 +135,7 @@ fn guest_install(request: &Request, app: &AppEnv, store: &RuntimeStore) -> Resul
         eprintln!("herdr-nvim: {error:#}; the old watcher may keep its runtime until it ends");
     }
     // Through the launcher, as the mods run it.
-    run(&guest.launcher(), None, &["app-nvim-check"])?;
+    run(&guest.launcher(), None, &["app-setup", "guest"])?;
     if let Some(tree) = &request.tree {
         run(&guest.launcher(), None, &["app-config", "tree", tree])?;
     }

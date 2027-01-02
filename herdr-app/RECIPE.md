@@ -30,7 +30,9 @@ installer for this OS:
   Windows support is checked in CI only so far (a stand-in app); say so.
 - Windows with This computer = a WSL distro: the Windows line, then the
   macOS/Linux line inside the distro (it puts the Linux program there and
-  leaves the app's mods, keys and layout alone).
+  leaves the app's mods, keys and layout alone). Uninstalling takes both too:
+  `--uninstall` inside the distro first, with the app open, then `-Uninstall`
+  on Windows.
 
 Tell the person first what it does:
 
@@ -215,7 +217,9 @@ The tree's keys (LazyVim's Snacks explorer defaults; `?` lists them):
   bad value warns and falls back to the default.
 - **Other mods** open a file in a tab's nvim with
   `<appHome>/mods/herdr-nvim/bin/herdr-nvim open --tab <tab id> <file>[:line[:col]]`
-  (prints `{"terminal": "tN"}`); the panel opens with it.
+  (prints `{"terminal": "tN"}`); the panel opens with it. In WSL mode
+  (`settings().wsl` is set) `exec` runs in the distro: the program is
+  `herdr-nvim`, on its PATH.
 
 ## Built from
 
@@ -256,7 +260,8 @@ The tree's keys (LazyVim's Snacks explorer defaults; `?` lists them):
   - a floating 0×0 block (`role: "sync"`), always rendered: the controller
     (`sync.js`) that keeps the panel and each tab's nvim pane together, and
     takes the commands `herdr-nvim.pick`, `.reveal`, `.toggle`,
-    `.swap:<tab>:<file>`, `.files`, `.welcome` and `.uninstall`;
+    `.swap:<tab>:<file>`, `.files`, `.welcome`, `.installed`
+    (an install inside a WSL distro) and `.uninstall`;
   - an overlay (`mod.open:herdr-nvim`, `cmd-e` / `alt-e`): presses the Files button,
     then closes;
   - props `{preview}`: the preview pane; `{bar}`: the picker's title bar;
