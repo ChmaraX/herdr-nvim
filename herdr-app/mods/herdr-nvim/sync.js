@@ -36,7 +36,10 @@
 // Each action makes the other side agree, so the next look finds nothing to
 // do: no loops. While an action runs nothing else is decided, and until the
 // app's terminal list shows its result, the result is assumed (the list lags
-// the command by a moment).
+// the command by a moment). Files may show the panel again before any look saw
+// our hide, and the app draws nothing after that: such a hide is followed by a
+// command to ourselves (`hide`), which looks once the hide is done. Not the
+// tree key's: nvim stays open there, so a Files after it has nothing to open.
 //
 // Panes are made by herdr-nvim (Rust: `toggle`, `app-preview`); the
 // controller only closes them, which needs no process. What it knows of each
@@ -68,6 +71,7 @@ const isLocal = (space) => !spaces().find((s) => s.id === space)?.machine;
 export class Sync {
   constructor(cx) {
     this.tabs = new Map(); // tab id -> tabState
+    this.hides = 0; // our hides so far (`hide`)
     // nvim screens already running when this build loaded (an install, an
     // app restart): they may run an older herdr-nvim, so they are closed,
     // not parked, and the next Files makes a new one (`fresh`).
@@ -91,6 +95,7 @@ export class Sync {
         // window's), never for one the person has left meanwhile. A swap
         // names its tab and may be for any (`open --tab` of an image).
         const [verb, tab] = command.split(":");
+        if (verb === "hidden") { this.hidden(Number(tab), cx); continue; }
         if (tab && verb !== "swap" && focused()?.tab !== tab) continue;
         if (verb === "pick") pick(place());
         else if (verb === "swap") await this.startSwap(tab, decodeURIComponent(command.split(":").slice(2).join(":")), cx);
@@ -200,7 +205,7 @@ export class Sync {
     if (want.kept !== undefined) t.kept = want.kept;
     // Our own show or hide: nothing for the next look to follow.
     if (want.panel === "show") { this.panelTo(true, () => showFiles(p)); cur.files = true; }
-    if (want.panel === "hide") { this.panelTo(false, () => hidePanel(p)); cur.files = false; }
+    if (want.panel === "hide") { this.hide(p); cur.files = false; }
     if (want.nvim) this.act(cur, cx);
   }
 
@@ -209,6 +214,24 @@ export class Sync {
   panelTo(files, change) {
     this.panelWant = { files, since: Date.now() };
     change();
+  }
+
+  // Hides the panel, then tells ourselves (`herdr-nvim.hidden:<n>`): the app
+  // runs commands in the order they were sent, so when that one arrives the
+  // hide is done, whether or not a look saw it.
+  hide(p) {
+    this.panelTo(false, () => hidePanel(p));
+    this.panelWant.hide = ++this.hides;
+    run(`herdr-nvim.hidden:${this.hides}`);
+  }
+
+  // Our hide number `n` is done: a panel that shows now was shown after it
+  // (Files), so it is no longer waited for. Looked at here: the app may draw
+  // nothing more.
+  hidden(n, cx) {
+    if (this.panelWant?.hide !== n) return;
+    this.panelWant = null;
+    this.look(cx);
   }
 
   // The tree key's hide: the tree goes, nvim stays and gets the keyboard.
@@ -421,7 +444,8 @@ export class Sync {
     const open = !(p.files && (nvim || !local));
     this.tabState(f.tab).kept = false;
     // Sent even when `p` says so already: it lags our own last show or hide.
-    this.panelTo(open, () => (open ? showFiles(p) : hidePanel(p)));
+    if (open) this.panelTo(true, () => showFiles(p));
+    else this.hide(p);
     // Ours: nothing for the next look to follow.
     this.prev = { tab: f.tab, files: open, other: false, nvim: open && local };
     if (local) this.act({ tab: f.tab, at: place(f), files: open, nvim }, cx);

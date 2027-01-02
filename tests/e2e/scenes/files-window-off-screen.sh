@@ -4,7 +4,8 @@
 # the tab's nvim together while the app's window draws no frames. Only that
 # case: #117 reports the same symptom on app 0.1.21, its steps with the window
 # on screen work on the box's 0.1.18 with and without the fix, so a pass here
-# does not show #117 is fixed. The
+# does not show #117 is fixed (files-right-after-new-tab.sh: Files with no wait,
+# window on screen). The
 # layout is a personal clone of `terminals` (no Files slot, so the install
 # adds the side panel). The window is off screen (unmapped); a new tab on a
 # folder with one README.md, and 2 s later `mod.open:herdr-nvim` from a shell.
