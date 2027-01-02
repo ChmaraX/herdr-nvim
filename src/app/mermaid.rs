@@ -1,6 +1,8 @@
 //! `herdr-nvim app-mermaid --theme <dark|light> --out <file.png> --code <text>`:
 //! draws one Mermaid diagram for the app's markdown preview
 //! (`mods/herdr-nvim/preview.js`), with no browser and nothing to install.
+//! A bare name goes into the preview's cache: in WSL mode the mod names that
+//! folder as Windows does, and this process as the distro does.
 //!
 //! Merman (a Rust port of Mermaid) lays the diagram out with Mermaid's own
 //! layouts and themes and paints it as a PNG at twice its size, on a
@@ -9,7 +11,7 @@
 //! by the app with fonts merman did not measure). The PNG is written beside
 //! `--out` and renamed onto it, so a reader never sees half of one.
 
-use std::{fs, path::Path, process};
+use std::{fs, process};
 
 use anyhow::{anyhow, bail, Context, Result};
 use merman::svg::export::{
@@ -50,14 +52,14 @@ pub fn mermaid_cmd() -> Result<()> {
     let args: Vec<String> = crate::argv::args().skip(2).collect();
     let usage = "usage: herdr-nvim app-mermaid --theme <dark|light> --out <file.png> --code <text>";
     let theme = Theme::parse(cli::flag(&args, "--theme")?.context(usage)?)?;
-    let out = Path::new(cli::flag(&args, "--out")?.context(usage)?);
+    let out = super::sidebar::cache_dir().join(cli::flag(&args, "--out")?.context(usage)?);
     let code = cli::flag(&args, "--code")?.context(usage)?;
     let png = draw(code, theme)?;
     // Beside it and hidden: the preview's cache clean-up skips dot-files.
     let name = out.file_name().context(usage)?.to_string_lossy();
     let partial = out.with_file_name(format!(".{name}.{}.partial", process::id()));
     fs::write(&partial, png).with_context(|| format!("cannot write {}", partial.display()))?;
-    fs::rename(&partial, out).with_context(|| format!("cannot write {}", out.display()))
+    fs::rename(&partial, &out).with_context(|| format!("cannot write {}", out.display()))
 }
 
 /// The diagram as PNG bytes at twice its size; an error says what is wrong

@@ -20,7 +20,7 @@ use std::{
 
 use anyhow::{bail, Context, Result};
 
-use super::launch_record::{BIN_FLAG, HOME_FLAG};
+use super::launch_record::{exe_name, launcher_path, BIN_FLAG, HOME_FLAG};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppEnv {
@@ -71,6 +71,15 @@ impl AppEnv {
         env::set_var("HERDR_APP_BIN", &self.app_bin);
     }
 
+    /// The launcher of this context's install: the mod's, or in a WSL distro
+    /// the distro's own.
+    pub fn launcher(&self) -> Option<PathBuf> {
+        if crate::wsl::is_windows_app(&self.app_bin) {
+            return crate::wsl::guest_dir().map(|dir| dir.join("bin").join(exe_name()));
+        }
+        Some(launcher_path(&self.home))
+    }
+
     /// `--app-home H --app-bin B`, for a runtime exe to serve this context.
     pub fn prefix(&self) -> [OsString; 4] {
         [
@@ -106,6 +115,15 @@ pub fn app_bin_from_env() -> Option<PathBuf> {
         return super::discover::app_bins().into_iter().next().or(Some(bin));
     }
     Some(bin)
+}
+
+/// The OS the app runs on, as `std::env::consts::OS` names it: this
+/// process's, but Windows for the Windows app seen from a WSL distro.
+pub fn app_os() -> &'static str {
+    match app_bin_from_env() {
+        Some(bin) if crate::wsl::is_windows_app(&bin) => "windows",
+        _ => env::consts::OS,
+    }
 }
 
 /// The app home: `HERDR_APP_HOME`, else `~/.config/herdr-app`.

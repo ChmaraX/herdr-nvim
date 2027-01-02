@@ -3,7 +3,7 @@
 //! open).
 
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
@@ -12,50 +12,69 @@ use serde_json::Value;
 
 use crate::app::env::AppEnv;
 
-/// `home`: `--home`, else `$HERDR_APP_HOME`, else `~/.config/herdr-app`; it
-/// must exist. `app_bin`: `--app-bin`, else `$HERDR_APP_BIN`, else the first
-/// candidate (`candidates`) that answers `status` for that home.
+/// The first home (`homes`) and `herdr-app` that answer `status` together.
+/// `app_bin`: `--app-bin`, else `$HERDR_APP_BIN`, else each candidate
+/// (`discover`).
 pub fn locate(home: Option<&Path>, app_bin: Option<&Path>) -> Result<AppEnv> {
-    let home = match home {
-        Some(home) => home.to_path_buf(),
-        None => crate::app::env::home_from_env(),
-    };
-    if !home.is_dir() {
-        bail!("no Herdr app home at {}", home.display());
+    let wanted = homes(home);
+    let homes: Vec<PathBuf> = wanted
+        .iter()
+        .filter(|home| home.is_dir())
+        .map(|home| crate::pathkey::canonical(home))
+        .collect();
+    if homes.is_empty() {
+        bail!("no Herdr app home at {}", list(&wanted));
     }
-    let home = crate::pathkey::canonical(&home);
     let given = app_bin
         .map(Path::to_path_buf)
         .or_else(crate::app::env::app_bin_from_env);
-    if let Some(bin) = given {
-        if answers(&bin, &home) {
-            return Ok(AppEnv { home, app_bin: bin });
+    let bins = match &given {
+        Some(bin) => vec![bin.clone()],
+        None => crate::app::discover::app_bins(),
+    };
+    for home in &homes {
+        if let Some(bin) = bins.iter().find(|bin| answers(bin, home)) {
+            return Ok(AppEnv {
+                home: home.clone(),
+                app_bin: bin.clone(),
+            });
         }
+    }
+    if let Some(bin) = given {
         bail!(
             "{} does not answer for {}: open the Herdr app first",
             bin.display(),
-            home.display()
+            list(&homes)
         );
     }
-    let candidates = crate::app::discover::app_bins();
-    if let Some(bin) = candidates.iter().find(|bin| answers(bin, &home)) {
-        return Ok(AppEnv {
-            home,
-            app_bin: bin.clone(),
-        });
-    }
-    if candidates.is_empty() {
+    if bins.is_empty() {
         bail!("cannot find the Herdr app; pass --app-bin <path to herdr-app>");
     }
     bail!(
         "open the Herdr app first (home: {}; tried {})",
-        home.display(),
-        candidates
-            .iter()
-            .map(|bin| bin.display().to_string())
-            .collect::<Vec<_>>()
-            .join(", ")
+        list(&homes),
+        list(&bins)
     )
+}
+
+/// The app homes to look in: `--home` or `$HERDR_APP_HOME` alone, else
+/// `~/.config/herdr-app` and, in a WSL distro, the Windows app's
+/// (`wsl::app_home`). The distro may have a home of its own, left by a Linux
+/// Herdr app, so the one whose app is open counts.
+fn homes(given: Option<&Path>) -> Vec<PathBuf> {
+    if let Some(home) = given {
+        return vec![home.to_path_buf()];
+    }
+    let mut homes = vec![crate::app::env::home_from_env()];
+    if std::env::var_os("HERDR_APP_HOME").is_none_or(|home| home.is_empty()) {
+        homes.extend(crate::wsl::app_home());
+    }
+    homes
+}
+
+fn list(paths: &[PathBuf]) -> String {
+    let paths: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+    paths.join(", ")
 }
 
 /// `herdr-app status` for `home` printed a JSON object: this is the app,

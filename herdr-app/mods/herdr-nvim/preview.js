@@ -18,7 +18,7 @@ import { appHome, exec, panes, settings, setShared, shared, theme } from "herdr"
 import * as fs from "fs/promises";
 import { changesIn } from "./lib.js";
 import { drawMermaid, modeOf, pngSize, splitMermaid } from "./mermaid.js";
-import { bin, canonical, dirname, same } from "./path.js";
+import { basename, bin, canonical, dirname, same } from "./path.js";
 
 const KINDS = {
   md: "markdown", markdown: "markdown", mdx: "markdown",
@@ -121,7 +121,7 @@ async function diagram(code, mode, name) {
   if (!(await fs.exists(`${dir}/${name}`))) {
     noteCached(name);
     await fs.mkdir(dir, { recursive: true });
-    const error = await drawMermaid(code, mode, `${dir}/${name}`);
+    const error = await drawMermaid(code, mode, name);
     if (error) return { error };
   }
   const size = pngSize(await fs.readFile(`${dir}/${name}`).catch(() => null));
@@ -139,7 +139,8 @@ async function readFile(file, text) {
   } catch {
     const r = await exec(bin(), ["app-preview", "--stage", file]);
     if (r.code !== 0) throw new Error(r.stderr);
-    const copy = r.stdout.trim();
+    // By its name: in WSL mode herdr-nvim names the cache as the distro does.
+    const copy = `${appHome()}/${CACHE}/${basename(canonical(r.stdout.trim()))}`;
     try {
       return await read(copy);
     } finally {

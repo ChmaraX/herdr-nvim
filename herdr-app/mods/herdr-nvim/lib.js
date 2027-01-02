@@ -2,7 +2,7 @@
 
 import { exec, focused, notify, watchFolder } from "herdr";
 import { openCard } from "./card.js";
-import { bin, canonical } from "./path.js";
+import { bin, canonical, wsl } from "./path.js";
 
 // The app's folder watch: the paths that changed in `dir`, canonical.
 export async function changesIn(dir) {
@@ -56,6 +56,11 @@ export async function nvim(command, args = [], tab = null, { quiet = false } = {
         if (!quiet) openCard({ kind: "nvim", ...missing });
         return null;
       }
+    }
+    // WSL mode, and no herdr-nvim in the distro (`env`'s exit for no such program).
+    if (r.code === 127 && wsl()) {
+      notify({ title: `herdr-nvim is not installed in ${wsl()} (WSL)`, body: "Run its Linux installer there: see Install in github.com/ChmaraX/herdr-nvim.", level: "error" });
+      return null;
     }
     notify({ title: `herdr-nvim ${command} failed`, body: (r.stderr || r.stdout).trim().slice(-400), level: "error" });
   } catch (e) {

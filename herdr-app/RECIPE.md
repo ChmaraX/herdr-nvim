@@ -28,6 +28,11 @@ installer for this OS:
   ```
 
   Windows support is checked in CI only so far (a stand-in app); say so.
+- Windows with This computer = a WSL distro: the Windows line, then the
+  macOS/Linux line inside the distro (it puts the Linux program there and
+  leaves the app's mods, keys and layout alone). Uninstalling takes both too:
+  `--uninstall` inside the distro first, with the app open, then `-Uninstall`
+  on Windows.
 
 Tell the person first what it does:
 
@@ -202,7 +207,8 @@ The tree's keys (LazyVim's Snacks explorer defaults; `?` lists them):
 - **Upgrades** stop no running nvim. The install reports the ones still on
   the old version; reopening a tab's pair restarts a clean one, and one with
   unsaved work is kept, with a toast saying to save and reopen.
-- **Settings** (`~/.config/herdr-nvim/config.toml`): `[app] tree = "nvim"`
+- **Settings** (`~/.config/herdr-nvim/config.toml`; in WSL mode the distro's,
+  not the Windows one): `[app] tree = "nvim"`
   takes the tab bar's Files button out (the app's `workspace.panels`; only
   what herdr-nvim took out goes back, on `"native"` or uninstall) and makes
   cmd-e toggle only the nvim pane, with nvim's own explorer inside (default
@@ -212,7 +218,9 @@ The tree's keys (LazyVim's Snacks explorer defaults; `?` lists them):
   bad value warns and falls back to the default.
 - **Other mods** open a file in a tab's nvim with
   `<appHome>/mods/herdr-nvim/bin/herdr-nvim open --tab <tab id> <file>[:line[:col]]`
-  (prints `{"terminal": "tN"}`); the panel opens with it.
+  (prints `{"terminal": "tN"}`); the panel opens with it. In WSL mode
+  (`settings().wsl` is set) `exec` runs in the distro: the program is
+  `herdr-nvim`, on its PATH.
 
 ## Built from
 
@@ -242,8 +250,8 @@ The tree's keys (LazyVim's Snacks explorer defaults; `?` lists them):
     picker in a hidden core terminal, or `{"empty": "<why>"}`);
     `app-preview`; `app-current` (nvim's file); `app-nvim-check`;
     `app-install-nvim`; `app-mermaid --theme dark|light --out <png> --code
-    <text>` (one diagram, drawn by merman with the system fonts it measures
-    with, as a PNG at 2x on a transparent background, written beside as a
+    <text>` (one diagram, a bare name going into the preview's cache, drawn
+    by merman with the system fonts it measures with, as a PNG at 2x on a transparent background, written beside as a
     dot-file and renamed);
   - each takes `--ctx` (the focused space, tab, terminal), exits 3 with
     `{"nvim_missing": …}` when there's no usable Neovim, and ends within 30 s.
@@ -253,7 +261,8 @@ The tree's keys (LazyVim's Snacks explorer defaults; `?` lists them):
   - a floating 0×0 block (`role: "sync"`), always rendered: the controller
     (`sync.js`) that keeps the panel and each tab's nvim pane together, and
     takes the commands `herdr-nvim.pick`, `.reveal`, `.toggle`,
-    `.swap:<tab>:<file>`, `.files`, `.welcome` and `.uninstall`;
+    `.swap:<tab>:<file>`, `.files`, `.welcome`, `.installed`
+    (an install inside a WSL distro) and `.uninstall`;
   - an overlay (`mod.open:herdr-nvim`, `cmd-e` / `alt-e`): presses the Files button,
     then closes;
   - props `{preview}`: the preview pane; `{bar}`: the picker's title bar;

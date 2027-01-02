@@ -78,7 +78,13 @@ fn platform_candidates() -> Vec<PathBuf> {
     found
 }
 
+/// Linux: in a WSL distro, the Windows app's (the app's installer puts it on
+/// the Windows PATH, which WSL appends to the distro's).
 #[cfg(not(any(target_os = "macos", windows)))]
 fn platform_candidates() -> Vec<PathBuf> {
-    Vec::new()
+    if crate::wsl::active() {
+        crate::osfs::on_path("herdr-app.exe")
+    } else {
+        Vec::new()
+    }
 }

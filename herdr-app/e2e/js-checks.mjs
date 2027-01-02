@@ -152,6 +152,11 @@ Date.now = now;
 app.terminals = [{ address: "t9", state: "live", labels: { "herdr-nvim.sidebar": "t" } }];
 app.panes = [{ pane: "p9", terminal: "t9", tab: "t" }];
 assert.equal(sync.nvimOf("t"), true);
+// An install in a WSL distro reloads no mod: screens from before it are
+// closed, not parked and shown again.
+assert.ok(sync.fresh("t9"));
+sync.outdate();
+assert.ok(!sync.fresh("t9") && sync.fresh("t10"));
 // Parked (Files closed it: running, in no pane): not open.
 app.panes = [];
 assert.equal(sync.nvimOf("t"), false, "a parked nvim counts as open");
@@ -333,6 +338,18 @@ assert.equal(markOf(winModel.marks, "C:/r/Src/A.js"), "M");
 assert.equal(markOf(winModel.marks, "C:/r/x.md"), "A");
 assert.equal(await winModel.expandTo("c:/R/src/a.JS"), "C:/r/Src/A.js");
 assert.deepEqual(winModel.rows().map((r) => r.abs), ["C:/r/Src", "C:/r/Src/A.js", "C:/r/x.md"]);
+
+// WSL mode: the app says "windows", but files and programs are the distro's.
+app.wsl = "Ubuntu";
+assert.equal(path.bin(), "herdr-nvim");
+assert.equal(path.canonical("/home/me/a\\b"), "/home/me/a\\b");
+assert.ok(!path.same("/home/me/X", "/home/me/x"));
+assert.equal(path.dirname("/home"), "/");
+opened.length = 0;
+app.exec = async (cmd, args) => { opened.push([cmd, ...args]); return { code: 1, stdout: "", stderr: "" }; };
+await systemOpen("/home/me/a b.txt");
+assert.deepEqual(opened, [["explorer.exe", "\\\\wsl.localhost\\Ubuntu\\home\\me\\a b.txt"]]);
+app.wsl = undefined;
 
 // The "Neovim is needed" card names the key that opens nvim on this OS.
 const { installHint } = await import("../mods/herdr-nvim/card.js");

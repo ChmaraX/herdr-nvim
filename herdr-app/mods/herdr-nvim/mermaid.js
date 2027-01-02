@@ -71,10 +71,10 @@ export function pngSize(bytes) {
   return { width: at(16), height: at(20) };
 }
 
-// Draws one diagram as the PNG `out` (absolute; written whole or not at all):
-// null, or what is wrong (Mermaid's parse error).
-export async function drawMermaid(code, mode, out) {
-  const r = await exec(bin(), ["app-mermaid", "--theme", mode, "--out", out, "--code", code])
+// Draws one diagram as the PNG `name` in the preview's cache (written whole or
+// not at all): null, or what is wrong (Mermaid's parse error).
+export async function drawMermaid(code, mode, name) {
+  const r = await exec(bin(), ["app-mermaid", "--theme", mode, "--out", name, "--code", code])
     .catch((e) => ({ code: -1, stderr: String(e?.message ?? e) }));
   if (r.code === 0) return null;
   return (r.stderr ?? "").trim().replace(/^herdr-nvim: /, "") || "The diagram could not be drawn.";

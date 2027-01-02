@@ -7,6 +7,7 @@
 //! Every step converges: a second run changes nothing, and a run after a
 //! crash repairs what the crash left first.
 
+mod guest;
 mod locate;
 mod mods;
 mod prompt;
@@ -83,6 +84,9 @@ pub fn app_install_cmd() -> Result<()> {
     // no thread runs yet.
     app.export();
     crate::host::choose();
+    if crate::wsl::is_windows_app(&app.app_bin) {
+        return guest_install(&request, &app, &store);
+    }
     // A foreign mod folder stops the run before it writes anything, the
     // lock file included; under the lock the check is made again for keeps.
     state::claim(&app.home)?;
@@ -103,6 +107,47 @@ pub fn app_install_cmd() -> Result<()> {
     }
 }
 
+/// The distro's side of the Windows app (`guest`).
+fn guest_install(request: &Request, app: &AppEnv, store: &RuntimeStore) -> Result<()> {
+    let guest = guest::Guest::open()?;
+    if !request.uninstall {
+        if request.panel_width.is_some() {
+            bail!("--panel-width goes to the install on Windows; nothing changed");
+        }
+        guest::require_mods(&app.home)?;
+        ensure_nvim(request.install_nvim)?;
+        crate::app::rpc::check_hc().context("nothing changed")?;
+    }
+    let _store_lock = store.lock()?;
+    store.sweep_leftovers();
+    if request.uninstall {
+        stop_programs(request.force);
+        guest.remove()?;
+        remove_runtimes(store)?;
+        println!("herdr-nvim: uninstalled from this distro");
+        return Ok(());
+    }
+    let source = Source::locate(request.source.as_deref())?;
+    let runtime = store.put(&source)?;
+    let record = InstallRecord::new(&app.home, &app.app_bin, runtime.path());
+    guest.place(&source, &record)?;
+    if let Err(error) = crate::app::watch::stop() {
+        eprintln!("herdr-nvim: {error:#}; the old watcher may keep its runtime until it ends");
+    }
+    // Through the launcher, as the mods run it.
+    run(&guest.launcher(), None, &["app-setup", "guest"])?;
+    if let Some(tree) = &request.tree {
+        run(&guest.launcher(), None, &["app-config", "tree", tree])?;
+    }
+    report_prune(store.prune(Some(&runtime), &runtime::live_runtimes()));
+    println!(
+        "herdr-nvim: installed in this distro for the Herdr app at {}. If the app still says it \
+         is missing, put ~/.local/bin on your login shell's PATH and restart the app.",
+        app.home.display()
+    );
+    Ok(())
+}
+
 fn install(
     request: &Request,
     app: &AppEnv,
@@ -111,13 +156,7 @@ fn install(
 ) -> Result<()> {
     let source = Source::locate(request.source.as_deref())?;
     let runtime = store.put(&source)?;
-    let record = InstallRecord {
-        schema: InstallRecord::SCHEMA,
-        home: app.home.clone(),
-        app_bin: app.app_bin.clone(),
-        runtime: runtime.path().to_path_buf(),
-        by: format!("herdr-nvim {}", env!("CARGO_PKG_VERSION")),
-    };
+    let record = InstallRecord::new(&app.home, &app.app_bin, runtime.path());
     let width: Vec<&str> = match &request.panel_width {
         Some(width) => vec!["--panel-width", width],
         None => vec![],
@@ -171,7 +210,25 @@ fn uninstall(
     if crate::app::cli::app_do("herdr-nvim.uninstall", &serde_json::json!({})).is_ok() {
         thread::sleep(Duration::from_millis(500));
     }
-    if let Err(error) = crate::daemon::inventory::stop_all(request.force) {
+    stop_programs(request.force);
+    let kept = mods::remove(owned);
+    crate::app::setup::uninstall_keys_and_layouts(&app.home)?;
+    let locked = remove_runtimes(store)?;
+    if !kept.is_empty() || locked {
+        bail!(
+            "uninstalled from {}, except what is still in use (above); close those programs \
+             (nvim panes, Explorer windows) and run the uninstall again",
+            app.home.display()
+        );
+    }
+    println!("herdr-nvim: uninstalled from {}", app.home.display());
+    Ok(())
+}
+
+/// Uninstall: the tab nvims (those with unsaved work kept unless `force`) and
+/// the watcher.
+fn stop_programs(force: bool) {
+    if let Err(error) = crate::daemon::inventory::stop_all(force) {
         eprintln!("herdr-nvim: {error:#}");
         eprintln!(
             "herdr-nvim: kept the nvims above; save (:wa) and quit them, or run the uninstall \
@@ -181,8 +238,10 @@ fn uninstall(
     if let Err(error) = crate::app::watch::stop() {
         eprintln!("herdr-nvim: {error:#}; the watcher ends with the app's next nvim pane");
     }
-    let kept = mods::remove(owned);
-    crate::app::setup::uninstall_keys_and_layouts(&app.home)?;
+}
+
+/// Uninstall: the runtimes nothing runs. Whether Windows held one.
+fn remove_runtimes(store: &RuntimeStore) -> Result<bool> {
     let report = store.prune(None, &runtime::live_runtimes());
     let locked = !report.kept_locked.is_empty();
     report_prune(report);
@@ -194,15 +253,7 @@ fn uninstall(
             nvim.display()
         );
     }
-    if !kept.is_empty() || locked {
-        bail!(
-            "uninstalled from {}, except what is still in use (above); close those programs \
-             (nvim panes, Explorer windows) and run the uninstall again",
-            app.home.display()
-        );
-    }
-    println!("herdr-nvim: uninstalled from {}", app.home.display());
-    Ok(())
+    Ok(locked)
 }
 
 fn report_prune(report: runtime::PruneReport) {
