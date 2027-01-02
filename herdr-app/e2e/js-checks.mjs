@@ -229,9 +229,9 @@ assert.equal(app.overlays[0].props.card.bin, "nvim");
 
 // The welcome lists the keys keys.json binds (any section), not ones the
 // install couldn't take; nvim's own explorer has no tree rows.
-const keys = { global: { "cmd-e": "mod.open:herdr-nvim", "cmd-shift-e": "herdr-nvim.reveal" }, terminal: { "cmd-k o": "herdr-nvim.pick" } };
+const keys = { global: { "cmd-e": "mod.open:herdr-nvim", "cmd-shift-e": "herdr-nvim.reveal", "cmd-shift-v": "herdr-nvim.preview" }, terminal: { "cmd-k o": "herdr-nvim.pick" } };
 const rows = welcomeRows(keys, { tree: "native", tree_key: "<leader>e" });
-assert.deepEqual(rows.map(([k]) => k), ["cmd-e", "cmd-k o", "cmd-shift-e", "<leader>e", "?"]);
+assert.deepEqual(rows.map(([k]) => k), ["cmd-e", "cmd-k o", "cmd-shift-v", "cmd-shift-e", "<leader>e", "?"]);
 assert.deepEqual(welcomeRows({ global: { "cmd-e": "mod.open:herdr-nvim" } }, { tree: "nvim", tree_key: "<leader>e" }),
   [["cmd-e", "open or close nvim"]]);
 

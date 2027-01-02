@@ -44,6 +44,7 @@ export function welcomeRows(keys, config) {
   const rows = [
     [keyFor(keys, "mod.open:herdr-nvim"), nvimTree ? "open or close nvim" : "open or close the tree and nvim"],
     [keyFor(keys, "herdr-nvim.pick"), "open a file the agent touched"],
+    [keyFor(keys, "herdr-nvim.preview"), "preview nvim's file, or back to nvim"],
   ];
   if (!nvimTree) {
     rows.push([keyFor(keys, "herdr-nvim.reveal"), "jump into the tree"]);

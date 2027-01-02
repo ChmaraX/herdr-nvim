@@ -24,7 +24,9 @@
 // (Files, cmd-e, the tree key, cmd-shift-e) or its nvim closes.
 //
 // It also takes `herdr-nvim.pick` (cmd-o: a file from the agent's output,
-// pick.js), `herdr-nvim.reveal` (cmd-shift-e, `<leader>E` in nvim):
+// pick.js), `herdr-nvim.preview` (cmd-shift-v: the pane header's Preview /
+// Source for the focused tab), `herdr-nvim.reveal` (cmd-shift-e,
+// `<leader>E` in nvim):
 // open the pair if needed, then hand the tree the keyboard (`pane.go` right
 // from the tab's nvim pane, once the tree has been laid out); and
 // `herdr-nvim.toggle` (the tree key in nvim): that, or hide a tree that shows;
@@ -41,7 +43,8 @@
 
 import { focused, layout, nextCommand, notify, panes, run, setShared, shared, spaces, terminals } from "herdr";
 import { nvim, place } from "./lib.js";
-import { appConfig, treeMode } from "./ops.js";
+import { appConfig, current, treeMode } from "./ops.js";
+import { previewKind } from "./preview.js";
 import { pick } from "./pick.js";
 import { welcome } from "./card.js";
 import { wanted } from "./sync-rule.js";
@@ -87,6 +90,7 @@ export class Sync {
         if (tab && verb !== "swap" && focused()?.tab !== tab) continue;
         if (verb === "pick") pick(place());
         else if (verb === "swap") await this.startSwap(tab, decodeURIComponent(command.split(":").slice(2).join(":")), cx);
+        else if (verb === "preview") await this.togglePreview(cx);
         else if (verb === "reveal") await this.reveal(cx);
         else if (verb === "toggle") await this.toggleTree(cx);
         else if (verb === "files") this.filesNvimOnly(cx);
@@ -225,12 +229,7 @@ export class Sync {
   // meanwhile, and the result is assumed until the lists show it, so the
   // moment with neither pane is not read as nvim closing.
   async startSwap(tab, file, cx) {
-    // A click while another action runs waits its turn (a moment, usually).
-    for (const until = Date.now() + WAIT_MS; this.busy && Date.now() < until; ) await cx.sleep(100);
-    if (this.busy) {
-      notify({ title: "herdr-nvim", body: "Still busy with the last action; try Preview / Source again.", level: "warning" });
-      return;
-    }
+    if (!(await this.idle(cx))) return;
     // The tab the swap is for (it may not be the one on screen).
     const here = place();
     const at = here?.tab === tab ? here
@@ -251,6 +250,27 @@ export class Sync {
       this.busy = false;
       cx.notify();
     }
+  }
+
+  // `herdr-nvim.preview` (cmd-shift-v): the pane header's button for the
+  // focused tab, from any of its panes. A preview shown: Source. Else nvim's
+  // file, when it previews: Preview. Decided once a running action (Files
+  // opening nvim, say) ended, on the tab as that action left it.
+  async togglePreview(cx) {
+    const at = place();
+    if (!at || !(await this.idle(cx))) return;
+    if (previewPane(at.tab)) return this.startSwap(at.tab, "", cx);
+    const file = nvimPanes(at.tab).length ? (await current(at).catch(() => null))?.file : null;
+    if (previewKind(file)) return this.startSwap(at.tab, file, cx);
+    notify({ title: "herdr-nvim", body: "Nothing to preview: open a Markdown file, an image or an SVG in nvim.", level: "warning" });
+  }
+
+  // A click or key while another action runs waits its turn (a moment,
+  // usually). False, after a toast: it never ended.
+  async idle(cx) {
+    for (const until = Date.now() + WAIT_MS; this.busy && Date.now() < until; ) await cx.sleep(100);
+    if (this.busy) notify({ title: "herdr-nvim", body: "Still busy with the last action; try Preview / Source again.", level: "warning" });
+    return !this.busy;
   }
 
   // The panel opened or closed: open or close the tab's nvim to match.
