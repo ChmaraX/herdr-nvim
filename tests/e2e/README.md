@@ -20,7 +20,7 @@ Use it to reproduce a bug and to verify a fix.
 **Dependencies follow the worktree:** `box up` runs on `hnv-box:deps-<hash>` (12 hex of the worktree's `Cargo.toml` + `Cargo.lock`); when that lockfile differs from main's, the first `up` builds it once (main's image + its crates, only those two files as context) and prints the time.
 Main's own lockfile and every later `up` build nothing; main's deps image and the 4 newest others are kept, older ones pruned.
 
-**Isolation:** the box runs with `--network none` and holds no credentials. The worktree is mounted read-only at `/work`. You run git on the host. Several boxes can run at once; each has its own herdr server, its own cargo target volume and its own proof directory. Boxes carry the Docker label `hnv.box=1`; `box down`/`ls` only touch containers and volumes with that label.
+**Isolation:** the box runs with `--network none` and holds no credentials. The worktree is mounted read-only at `/work`; no folder of the host is writable in the box. What is kept comes out by `docker cp`, and only plain files of it stay (`box: left out, not a plain file: …` names the rest). You run git on the host. Several boxes can run at once; each has its own herdr server, its own cargo target volume and its own proof directory. Boxes carry the Docker label `hnv.box=1`; `box down`/`ls` only touch containers and volumes with that label.
 
 **Code you did not write (external PRs) never runs on the host.** Build and test it only in the box: `box test <item>` (see below), and record tapes with `box record`. Do not run its `cargo test`, `cargo build` or lua tests on your machine.
 
@@ -48,7 +48,7 @@ $B down issue-42                            # remove the box (proof is kept)
 $B versions                                 # versions baked into the image
 ```
 
-Proof goes to `~/.cache/hnv-box/<item>/` (set `HNV_BOX_PROOF_DIR` to use another root), which is `/proof` inside the box:
+Proof goes to `~/.cache/hnv-box/<item>/` (set `HNV_BOX_PROOF_DIR` to use another root). `/proof` inside the box is the box's own folder; `up`, `reset`, `record`, `scene`, `logs` and `down` copy its logs here, and `record` what the tape made:
 
 - `<run>/` for each `box record … --run <run>` (for example `before/` and `after/`), holding:
   - every output the tape produces (paths in the tape are relative to this dir)
@@ -113,21 +113,22 @@ The readers are `herdr-app/e2e/lib.sh`'s and `probe.py`'s, the macOS run's own (
 
 ### The run dir
 
-`$HNV_BOX_PROOF_DIR/_scenes/<item>/<run>/` (outside the box's mounts):
+`$HNV_BOX_PROOF_DIR/_scenes/<item>/<run>/` (the box has no access to it):
 
 - `.worktree-rev`, `versions.txt`, `scene.sh` (the scene as run), `git-diff-head.patch` when the worktree was dirty
 - `box/run.log`: the parts' output, with check's `FAIL` line
 - `box/clip.mp4`: `play`, filmed (cropped by `crop`)
 - tui: `box/screen.txt` (the last frame as text), `box/scene.tape` (the tape that ran), `box/vhs.log`; app: the files above; both: `box/box-start.log`
 
-`--run before` and `--run after` refuse a dirty worktree unless `--allow-dirty`; an existing run dir is refused unless `--replace`. What the box wrote comes out by `docker cp`; links it made are removed.
+`--run before` and `--run after` refuse a dirty worktree unless `--allow-dirty`; an existing run dir is refused unless `--replace`. What the box wrote comes out by `docker cp`; only plain files are kept.
 
 ## Health checks
 
 Run `box doctor <item>` first whenever a box behaves strangely or proof might be stale. It prints one line per check and exits non-zero for failures:
 
 - container exists and is running;
-- `/work` is mounted and the host HEAD matches `<proof>/.worktree-rev` and `<proof>/.last-build-rev`;
+- `/work` is mounted and the host HEAD matches `<proof>/.worktree-rev` and the commit the box last built (`/proof/.last-build-rev` in the box);
+- the box was made by this version of the script (if not, `box sync` makes it anew);
 - herdr server is running;
 - herdr-nvim is linked from `/opt/herdr-nvim`;
 - mock LLM `/health` answers;
