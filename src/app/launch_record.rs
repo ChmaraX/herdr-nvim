@@ -76,6 +76,10 @@ pub struct InstallRecord {
     pub runtime: PathBuf,
     /// `herdr-nvim <version>`: which release wrote it.
     pub by: String,
+    /// Whether the mods installed with it know the app's WSL mode (`path.js`
+    /// `wsl`); older installs don't say. The install in a distro asks.
+    #[serde(default)]
+    pub wsl: bool,
 }
 
 impl InstallRecord {
@@ -90,6 +94,7 @@ impl InstallRecord {
             app_bin: app_bin.to_path_buf(),
             runtime: runtime.to_path_buf(),
             by: format!("herdr-nvim {}", env!("CARGO_PKG_VERSION")),
+            wsl: true,
         }
     }
 

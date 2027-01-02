@@ -83,12 +83,21 @@ impl Guest {
     }
 }
 
-/// The mods come from the Windows install: without them nothing would run this.
+/// The mods come from the Windows install: without them, or with ones from
+/// before WSL mode, nothing would run this.
 pub fn require_mods(home: &Path) -> Result<()> {
-    if !mod_dir(home).join("main.js").is_file() {
+    let mods = mod_dir(home);
+    if !mods.join("main.js").is_file() {
         bail!(
             "herdr-nvim is not in the Windows app at {}: install it from Windows first \
              (install.ps1 -App), then run this again; nothing changed",
+            home.display()
+        );
+    }
+    if !InstallRecord::read_live(&mods).is_ok_and(|record| record.wsl) {
+        bail!(
+            "the herdr-nvim in the Windows app at {} is from before WSL mode: upgrade it on \
+             Windows first (install.ps1 -App), then run this again; nothing changed",
             home.display()
         );
     }

@@ -133,9 +133,22 @@ done"#,
     assert!(!command.exists());
 
     let mods = windows.join("mods/herdr-nvim");
+    let main_js = "export * from \"./gen/abc/main.js\";\n";
+    let record = mods.join("gen/abc/install.json");
     fs::create_dir_all(mods.join("bin")).unwrap();
-    fs::write(mods.join("main.js"), "the Windows install's").unwrap();
+    fs::create_dir_all(mods.join("gen/abc")).unwrap();
+    fs::write(mods.join("main.js"), main_js).unwrap();
     fs::write(mods.join("bin/herdr-nvim.exe"), "the Windows launcher").unwrap();
+
+    // Mods from before WSL mode would go on running the .exe: 1.4.0's record.
+    let old = r#"{"schema":1,"home":"C:\\h","app_bin":"C:\\a.exe","runtime":"C:\\r","by":"herdr-nvim 1.4.0"}"#;
+    fs::write(&record, old).unwrap();
+    let refused = install(&source);
+    assert!(!refused.status.success());
+    let why = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(why.contains("upgrade it on Windows first"), "{why}");
+    assert!(!command.exists());
+    fs::write(&record, old.replace("1.4.0\"", "1.5.0\",\"wsl\":true")).unwrap();
 
     // Someone's own program of that name is not replaced.
     script(&command, "echo mine");
@@ -151,7 +164,10 @@ done"#,
     assert!(stdout(&run(&command, &["app-config"])).contains("\"tree\":\"native\""));
 
     // An upgrade is the same command. A running nvim is reported, with the
-    // key the Windows app binds; no old screen is shown again.
+    // key the Windows app binds; no old screen is shown again. The distro has
+    // the home of a Linux Herdr app by now, which isn't open: the Windows app
+    // is still the one found.
+    fs::create_dir_all(home.join(".config/herdr-app")).unwrap();
     let daemon = Daemon::spawn(&sandbox, "s:t1");
     let _ = fs::remove_file(&calls);
     let said = stdout(&install(&source));
@@ -172,10 +188,7 @@ done"#,
     assert!(fs::symlink_metadata(&command).is_err());
     assert!(!home.join("data/herdr-nvim/wsl").exists());
     assert!(!home.join("data/herdr-nvim/app").exists());
-    assert_eq!(
-        fs::read_to_string(mods.join("main.js")).unwrap(),
-        "the Windows install's"
-    );
+    assert_eq!(fs::read_to_string(mods.join("main.js")).unwrap(), main_js);
     assert!(mods.join("bin/herdr-nvim.exe").is_file());
     assert!(!windows.join("keys.json").exists());
 }

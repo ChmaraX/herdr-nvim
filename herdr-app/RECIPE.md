@@ -207,7 +207,8 @@ The tree's keys (LazyVim's Snacks explorer defaults; `?` lists them):
 - **Upgrades** stop no running nvim. The install reports the ones still on
   the old version; reopening a tab's pair restarts a clean one, and one with
   unsaved work is kept, with a toast saying to save and reopen.
-- **Settings** (`~/.config/herdr-nvim/config.toml`): `[app] tree = "nvim"`
+- **Settings** (`~/.config/herdr-nvim/config.toml`; in WSL mode the distro's,
+  not the Windows one): `[app] tree = "nvim"`
   takes the tab bar's Files button out (the app's `workspace.panels`; only
   what herdr-nvim took out goes back, on `"native"` or uninstall) and makes
   cmd-e toggle only the nvim pane, with nvim's own explorer inside (default

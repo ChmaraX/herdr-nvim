@@ -77,7 +77,9 @@ herdr-nvim and nvim run in the distro. Install on Windows as above, then, with
 the app open, run the `install.sh … --app` line above inside the distro too.
 Run both again to upgrade. To uninstall, run `install.sh … --app --uninstall`
 inside the distro first, with the app open, then `-Uninstall` on Windows: each
-takes out only its own side. This mode is new and not yet tried on a real
+takes out only its own side. The [settings](#config) are the distro's
+`~/.config/herdr-nvim/config.toml` too, not the Windows one: for nvim's own
+explorer, add `-- --tree nvim` to the line in the distro. This mode is new and not yet tried on a real
 Windows machine (what is unproven:
 [doc/windows-facts.md](doc/windows-facts.md#wsl-mode)).
 
