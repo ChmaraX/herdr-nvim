@@ -7,15 +7,18 @@
 // - the shown tab changed (a tab or space switch, or the first look): the
 //   panel follows the tab, open where the tab has its nvim pane, closed where
 //   it has none. nvim panes are per tab, the panel is per window.
-// - the panel opened or closed on the same tab (Files button, cmd-e): the
+// - the panel opened or closed on the same tab (the Files button): the
 //   tab's nvim pane follows the panel. An opening counts even when the
 //   look sees it only after a tab switch (the switch itself never opens it). Switching the panel to Changes leaves
 //   nvim open (Changes opens files in it).
 // - the tab's nvim pane appeared or went (picker, `open`, gitview, `:q`): the
 //   panel follows the pane.
+// cmd-e (`herdr-nvim.files`) says what it wants, so it opens or closes both at
+// once (`files`), without a look: the app renders this block only when it
+// draws, and a window off the screen draws nothing.
 // With `tree = "nvim"` the tab bar has no Files button (`filesButton`) and
-// the panel never stays: cmd-e opens or closes the tab's nvim alone
-// (`herdr-nvim.files`), with nvim's own explorer.
+// the panel never stays: cmd-e opens or closes the tab's nvim alone, with
+// nvim's own explorer.
 //
 // The tree key (`<leader>e` in nvim, the same keys in the tree; both send
 // `herdr-nvim.toggle`) is the one exception to "nvim follows the panel": it
@@ -33,7 +36,10 @@
 // Each action makes the other side agree, so the next look finds nothing to
 // do: no loops. While an action runs nothing else is decided, and until the
 // app's terminal list shows its result, the result is assumed (the list lags
-// the command by a moment).
+// the command by a moment). Files may show the panel again before any look saw
+// our hide, and the app draws nothing after that: such a hide is followed by a
+// command to ourselves (`hide`), which looks once the hide is done. Not the
+// tree key's: nvim stays open there, so a Files after it has nothing to open.
 //
 // Panes are made by herdr-nvim (Rust: `toggle`, `app-preview`); the
 // controller only closes them, which needs no process. What it knows of each
@@ -50,7 +56,7 @@ import { ended, filesButton, goToTree, hidePanel, nvimPanes, ownPanes, panelStat
 // How long a preview that went may wait for nvim in its place.
 const GRACE_MS = 1000;
 
-// How long a Preview / Source click waits for another action to finish.
+// How long cmd-e or a Preview / Source click waits for another action to finish.
 const WAIT_MS = 5000;
 
 // How long our own open, close or panel change is assumed at most before
@@ -59,9 +65,13 @@ const WAIT_MS = 5000;
 // open for good. The tree key's hide is its own for as long.
 const EXPECT_MS = 3000;
 
+// Whether a space is on this computer (a remote one has no tree and no nvim).
+const isLocal = (space) => !spaces().find((s) => s.id === space)?.machine;
+
 export class Sync {
   constructor(cx) {
     this.tabs = new Map(); // tab id -> tabState
+    this.hides = 0; // our hides so far (`hide`)
     // nvim screens already running when this build loaded (an install, an
     // app restart): they may run an older herdr-nvim, so they are closed,
     // not parked, and the next Files makes a new one (`fresh`).
@@ -80,16 +90,18 @@ export class Sync {
       for (;;) {
         const command = await nextCommand();
         // `reveal:<tab>` / `toggle:<tab>` come from that tab's nvim
-        // (`app-reveal`): only for the tab on screen (the panel is the
+        // (`app-reveal`), `files:<tab>` from cmd-e pressed in that tab
+        // (main.js): only for the tab on screen (the panel is the
         // window's), never for one the person has left meanwhile. A swap
         // names its tab and may be for any (`open --tab` of an image).
         const [verb, tab] = command.split(":");
+        if (verb === "hidden") { this.hidden(Number(tab), cx); continue; }
         if (tab && verb !== "swap" && focused()?.tab !== tab) continue;
         if (verb === "pick") pick(place());
         else if (verb === "swap") await this.startSwap(tab, decodeURIComponent(command.split(":").slice(2).join(":")), cx);
         else if (verb === "reveal") await this.reveal(cx);
         else if (verb === "toggle") await this.toggleTree(cx);
-        else if (verb === "files") this.filesNvimOnly(cx);
+        else if (verb === "files") await this.files(cx);
         else if (verb === "uninstall") { this.leaving = true; filesButton(true); }
         else if (verb === "welcome") await welcome({ again: true });
       }
@@ -186,15 +198,15 @@ export class Sync {
     if (prev?.files && !cur.files) t.keepAt = 0;
     const want = wanted(cur, prev, {
       native: shared("herdr-nvim.tree") !== "nvim",
-      local: !spaces().find((s) => s.id === f.space)?.machine,
+      local: isLocal(f.space),
       kept: t.kept,
       hidByTreeKey,
     });
     if (want.kept !== undefined) t.kept = want.kept;
     // Our own show or hide: nothing for the next look to follow.
     if (want.panel === "show") { this.panelTo(true, () => showFiles(p)); cur.files = true; }
-    if (want.panel === "hide") { this.panelTo(false, () => hidePanel(p)); cur.files = false; }
-    if (want.nvim) this.act(cur, p, cx);
+    if (want.panel === "hide") { this.hide(p); cur.files = false; }
+    if (want.nvim) this.act(cur, cx);
   }
 
   // Shows (true) or hides the panel, and remembers that until the layout
@@ -202,6 +214,24 @@ export class Sync {
   panelTo(files, change) {
     this.panelWant = { files, since: Date.now() };
     change();
+  }
+
+  // Hides the panel, then tells ourselves (`herdr-nvim.hidden:<n>`): the app
+  // runs commands in the order they were sent, so when that one arrives the
+  // hide is done, whether or not a look saw it.
+  hide(p) {
+    this.panelTo(false, () => hidePanel(p));
+    this.panelWant.hide = ++this.hides;
+    run(`herdr-nvim.hidden:${this.hides}`);
+  }
+
+  // Our hide number `n` is done: a panel that shows now was shown after it
+  // (Files), so it is no longer waited for. Looked at here: the app may draw
+  // nothing more.
+  hidden(n, cx) {
+    if (this.panelWant?.hide !== n) return;
+    this.panelWant = null;
+    this.look(cx);
   }
 
   // The tree key's hide: the tree goes, nvim stays and gets the keyboard.
@@ -218,6 +248,14 @@ export class Sync {
     for (const tab of this.tabs.keys()) if (!known.has(tab)) this.tabs.delete(tab);
   }
 
+  // Whether the controller is free: a press while another action runs waits
+  // its turn (a moment, usually); a toast says so when that takes too long.
+  async idle(cx) {
+    for (const until = Date.now() + WAIT_MS; this.busy && Date.now() < until; ) await cx.sleep(100);
+    if (this.busy) notify({ title: "herdr-nvim", body: "Still busy with the last action; try again.", level: "warning" });
+    return !this.busy;
+  }
+
   // `herdr-nvim.swap:<tab>:<file>` (the pane header's Preview, an image
   // opened any way): `file` rendered in the tab's nvim's place, or in the
   // preview's (`app-preview`). `herdr-nvim.swap:<tab>:` (Source): nvim back
@@ -225,12 +263,7 @@ export class Sync {
   // meanwhile, and the result is assumed until the lists show it, so the
   // moment with neither pane is not read as nvim closing.
   async startSwap(tab, file, cx) {
-    // A click while another action runs waits its turn (a moment, usually).
-    for (const until = Date.now() + WAIT_MS; this.busy && Date.now() < until; ) await cx.sleep(100);
-    if (this.busy) {
-      notify({ title: "herdr-nvim", body: "Still busy with the last action; try Preview / Source again.", level: "warning" });
-      return;
-    }
+    if (!(await this.idle(cx))) return;
     // The tab the swap is for (it may not be the one on screen).
     const here = place();
     const at = here?.tab === tab ? here
@@ -254,7 +287,7 @@ export class Sync {
   }
 
   // The panel opened or closed: open or close the tab's nvim to match.
-  act(cur, p, cx) {
+  act(cur, cx) {
     this.busy = true;
     cx.spawn(async (cx) => {
       // Whatever fails, the controller goes on: a stuck `busy` would stop
@@ -392,17 +425,34 @@ export class Sync {
     return { preview: true };
   }
 
-  // The tree key in nvim: hide the tree when it shows (nvim stays and keeps
-  // the keyboard), else reveal.
-  // `herdr-nvim.files` (cmd-e with `tree = "nvim"`): the tab's nvim opened or
-  // closed; no panel.
-  filesNvimOnly(cx) {
+  // `herdr-nvim.files` (cmd-e): the tree and the tab's nvim closed when both
+  // show, else opened. A panel without the tab's nvim is left from the tab
+  // before (no look has hidden it yet), so it counts as closed; in a remote
+  // space, which has no nvim, the panel alone says it. With `tree = "nvim"`:
+  // nvim alone, no panel.
+  async files(cx) {
     const f = focused();
-    if (!f?.tab || this.busy) return;
-    const nvimOpen = this.nvimOf(f.tab);
-    this.act({ tab: f.tab, at: place(f), files: !nvimOpen, nvim: nvimOpen }, null, cx);
+    if (!f?.tab) return;
+    const native = (await treeMode()) !== "nvim";
+    // Never for a tab the person has left meanwhile (the panel is the window's).
+    if (!(await this.idle(cx)) || focused()?.tab !== f.tab) return;
+    const p = panelState(layout());
+    const nvim = this.nvimOf(f.tab);
+    if (!native) return this.act({ tab: f.tab, at: place(f), files: !nvim, nvim }, cx);
+    if (!p) return;
+    const local = isLocal(f.space);
+    const open = !(p.files && (nvim || !local));
+    this.tabState(f.tab).kept = false;
+    // Sent even when `p` says so already: it lags our own last show or hide.
+    if (open) this.panelTo(true, () => showFiles(p));
+    else this.hide(p);
+    // Ours: nothing for the next look to follow.
+    this.prev = { tab: f.tab, files: open, other: false, nvim: open && local };
+    if (local) this.act({ tab: f.tab, at: place(f), files: open, nvim }, cx);
   }
 
+  // The tree key in nvim: hide the tree when it shows (nvim stays and keeps
+  // the keyboard), else reveal.
   async toggleTree(cx) {
     if ((await treeMode()) === "nvim") return;
     const f = focused(), p = panelState(layout());
@@ -424,7 +474,7 @@ export class Sync {
       let terminal = nvimPanes(f.tab)[0];
       // A preview in nvim's place: the tree beside it, the keyboard stays.
       if (!terminal && previewPane(f.tab)) {
-        if (!p.files) this.panelTo(true, () => showFiles(p));
+        this.panelTo(true, () => showFiles(p));
         this.prev = { tab: f.tab, files: true, other: false, nvim: true };
         return;
       }
@@ -434,7 +484,9 @@ export class Sync {
       // On nvim's file, on purpose: the tree otherwise keeps the selection
       // where the person left it (an empty path: nvim's current file).
       setShared("herdr-nvim.reveal", { tab: f.tab, path: "", n: (shared("herdr-nvim.reveal")?.n ?? 0) + 1 });
-      if (!p.files) this.panelTo(true, () => showFiles(p));
+      // Sent even when `p` says so already, as in `files`: our own hide may
+      // not be done yet.
+      this.panelTo(true, () => showFiles(p));
       this.prev = { tab: f.tab, files: true, other: false, nvim: true };
       this.pendingFocus = { terminal, since: shared("herdr-nvim.tree-laid-out") ?? 0, shown: p.files };
     } finally {
