@@ -304,8 +304,9 @@ nvim_bin = "/home/linuxbrew/.linuxbrew/bin/nvim"  # your Homebrew prefix
 ```
 
 or start the herdr server from a shell whose PATH has `nvim` on it. The plugin
-prepends the common Homebrew prefixes (including Linux's) to the PATH it
-spawns nvim with, so a Homebrew-installed nvim is found either way.
+adds the common Homebrew prefixes (including Linux's) to that PATH where
+missing, so a Homebrew-installed nvim is found either way. The PATH's own order
+is kept, so an older nvim on it can come first; `nvim_bin` overrides that.
 
 ## Tests
 

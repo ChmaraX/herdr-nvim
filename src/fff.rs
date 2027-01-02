@@ -198,6 +198,7 @@ fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pathkey::canonical;
     use crate::test_support::nvim_available;
     use std::process::Command;
 
@@ -220,6 +221,16 @@ mod tests {
         PathBuf::from(String::from_utf8_lossy(&out.stdout).trim())
     }
 
+    /// The folder `path` names, whatever the spelling: nvim may answer with
+    /// the real path (0.13 on Windows does). The part of `path` that does not
+    /// exist yet is kept as it is.
+    fn real_folder(path: &Path) -> PathBuf {
+        match (path.parent(), path.file_name()) {
+            (Some(parent), Some(name)) if !path.exists() => real_folder(parent).join(name),
+            _ => canonical(path),
+        }
+    }
+
     #[test]
     fn cache_dir_is_where_nvim_puts_its_cache() {
         if !nvim_available() {
@@ -240,8 +251,13 @@ mod tests {
             let ours = nvim_cache_dir(|name| match vars.iter().find(|(set, _)| *set == name) {
                 Some((_, value)) => value.map(OsString::from),
                 None => std::env::var_os(name),
-            });
-            assert_eq!(ours, Some(nvim_says(vars)), "with {vars:?}");
+            })
+            .expect("a cache dir");
+            assert_eq!(
+                real_folder(&ours),
+                real_folder(&nvim_says(vars)),
+                "with {vars:?}"
+            );
         }
     }
 }

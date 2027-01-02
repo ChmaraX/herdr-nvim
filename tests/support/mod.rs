@@ -130,9 +130,10 @@ impl Sandbox {
         )
         .unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_herdr-nvim"));
-        // The binary puts `$HERDR_BIN_PATH`'s dir and `~/.local/bin` ahead of
-        // PATH (`path::augment_path`); aim both at the sandbox so the fake
-        // herdr wins and the user's real herdr is never asked.
+        // The fake herdr wins because the sandbox's `bin` is first in PATH,
+        // whose order the binary keeps. It adds `$HERDR_BIN_PATH`'s dir and
+        // `~/.local/bin` after it (`path::augment_path`); aim both at the
+        // sandbox too, so neither leads to the user's real herdr.
         command
             .args(args)
             .env("PATH", path)

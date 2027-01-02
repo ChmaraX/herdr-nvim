@@ -8,6 +8,14 @@
 //! directory" because Homebrew (`/opt/homebrew/bin`), `~/.local/bin`, etc. are
 //! not on PATH.
 //!
+//! The inherited PATH keeps its order; only folders it lacks are added. The
+//! sidebar's nvim, and every LSP server, formatter and `:!` command it starts,
+//! inherit this PATH: prepending `/usr/bin` would put the system's `ruby`,
+//! `python3` or `git` ahead of a version manager's (mise, asdf, rbenv, pyenv)
+//! that the person's shell put first (#115). Homebrew's and `/usr/local`'s
+//! folders go just before the first system folder, so that under a minimal PATH
+//! their tools still win over the system's; the others go last.
+//!
 //! On Windows the Herdr app's core gives its terminals the PATH stored in the
 //! registry (the machine's and the person's), while a mod's `exec` runs with
 //! the app's own PATH, from when the app started. A Neovim installed since
@@ -24,9 +32,11 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
-/// Build the PATH search list: common install locations (and the directory of
-/// herdr's own binary, if known) prepended to whatever PATH we inherited, with
-/// duplicates removed while preserving first-seen order.
+/// Build the PATH search list: whatever PATH we inherited, in its own order,
+/// plus the folders it lacks. `/opt/homebrew/bin` and `/usr/local/bin` go just
+/// before the first inherited system folder (at the end if there is none); the
+/// directory of herdr's own binary (if known) and the other common install
+/// locations go last. Duplicates are removed, keeping the first one.
 ///
 /// Pure and platform-independent so it can be unit-tested anywhere; only
 /// [`augment_path`] applies it, and only on Unix (hence unused in non-Unix
@@ -37,19 +47,19 @@ pub(crate) fn augmented_path_dirs(
     home: Option<&Path>,
     herdr_bin: Option<&Path>,
 ) -> Vec<PathBuf> {
-    let mut prepend: Vec<PathBuf> = Vec::new();
+    let mut fallback: Vec<PathBuf> = Vec::new();
 
     // herdr injects HERDR_BIN_PATH pointing at its own executable; ensuring its
     // directory is on PATH makes `Command::new("herdr")` resolve regardless of
     // where the user installed herdr.
     if let Some(parent) = herdr_bin.and_then(Path::parent) {
         if !parent.as_os_str().is_empty() {
-            prepend.push(parent.to_path_buf());
+            fallback.push(parent.to_path_buf());
         }
     }
 
-    for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] {
-        prepend.push(PathBuf::from(dir));
+    for dir in ["/usr/bin", "/bin"] {
+        fallback.push(PathBuf::from(dir));
     }
 
     // Homebrew on Linux. Its prefix depends on how it was installed: the
@@ -58,16 +68,36 @@ pub(crate) fn augmented_path_dirs(
     // on the minimal PATH that a herdr server inherits when it is started
     // from a systemd unit or over SSH, so a bare `nvim` spawn fails there.
     // `$HOME/.linuxbrew/bin` is added below, with the other home dirs.
-    prepend.push(PathBuf::from("/home/linuxbrew/.linuxbrew/bin"));
+    fallback.push(PathBuf::from("/home/linuxbrew/.linuxbrew/bin"));
 
     if let Some(home) = home {
-        prepend.push(home.join(".local/bin"));
-        prepend.push(home.join(".cargo/bin"));
-        prepend.push(home.join(".linuxbrew/bin"));
+        fallback.push(home.join(".local/bin"));
+        fallback.push(home.join(".cargo/bin"));
+        fallback.push(home.join(".linuxbrew/bin"));
     }
 
+    let before_system = ["/opt/homebrew/bin", "/usr/local/bin"]
+        .into_iter()
+        .map(PathBuf::from)
+        .filter(|dir| !existing.contains(dir));
+    let first_system = existing
+        .iter()
+        .position(|dir| {
+            ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+                .iter()
+                .any(|system| dir == Path::new(system))
+        })
+        .unwrap_or(existing.len());
+    let (ahead, system) = existing.split_at(first_system);
+
     let mut combined: Vec<PathBuf> = Vec::new();
-    for dir in prepend.into_iter().chain(existing.iter().cloned()) {
+    for dir in ahead
+        .iter()
+        .cloned()
+        .chain(before_system)
+        .chain(system.iter().cloned())
+        .chain(fallback)
+    {
         if !combined.contains(&dir) {
             combined.push(dir);
         }
@@ -94,9 +124,10 @@ pub(crate) fn appended_path_dirs(existing: &[PathBuf], extra: &[PathBuf]) -> Vec
     combined
 }
 
-/// Unix: prepend common install locations to this process's PATH so
-/// bare-name child spawns (`nvim`, `herdr`) resolve even under a minimal
-/// inherited PATH. Windows: append the registry's PATH, as it is now.
+/// Unix: add the common install locations this process's PATH lacks (see
+/// [`augmented_path_dirs`] for where they go) so bare-name child spawns
+/// (`nvim`, `herdr`) resolve even under a minimal inherited PATH. Windows:
+/// append the registry's PATH, as it is now.
 ///
 /// Must run before any threads are spawned (call it first in `main`).
 pub(crate) fn augment_path() {
@@ -207,13 +238,53 @@ mod tests {
     }
 
     #[test]
-    fn prepends_common_dirs_and_keeps_existing() {
+    fn appends_common_dirs_after_existing() {
         let existing = [p("/custom/bin")];
         let dirs = augmented_path_dirs(&existing, None, None);
-        assert_eq!(dirs.first(), Some(&p("/opt/homebrew/bin")));
+        assert_eq!(dirs.first(), Some(&p("/custom/bin")));
+        assert!(dirs.contains(&p("/opt/homebrew/bin")));
         assert!(dirs.contains(&p("/usr/local/bin")));
-        // Inherited entries survive, after the prepended ones.
-        assert_eq!(dirs.last(), Some(&p("/custom/bin")));
+    }
+
+    #[test]
+    fn keeps_a_version_manager_ahead_of_usr_bin() {
+        // #115: mise's shims put its ruby ahead of the system one. Nothing
+        // may go in front of them.
+        let existing = [
+            p("/home/u/.local/share/mise/shims"),
+            p("/usr/bin"),
+            p("/bin"),
+        ];
+        let dirs = augmented_path_dirs(&existing, Some(Path::new("/home/u")), None);
+        assert_eq!(
+            dirs[..5],
+            [
+                p("/home/u/.local/share/mise/shims"),
+                p("/opt/homebrew/bin"),
+                p("/usr/local/bin"),
+                p("/usr/bin"),
+                p("/bin"),
+            ]
+        );
+    }
+
+    #[test]
+    fn keeps_an_inherited_homebrew_where_it_is() {
+        // The person's own order wins, also when Homebrew comes last in it.
+        let existing = [p("/usr/local/bin"), p("/usr/bin"), p("/opt/homebrew/bin")];
+        let dirs = augmented_path_dirs(&existing, None, None);
+        assert_eq!(dirs[..3], existing);
+    }
+
+    #[test]
+    fn a_minimal_path_gains_the_common_dirs() {
+        // A GUI-started herdr on macOS hands down only the system dirs:
+        // Homebrew's python3 and git must still win over the system's.
+        let existing = [p("/usr/bin"), p("/bin"), p("/usr/sbin"), p("/sbin")];
+        let dirs = augmented_path_dirs(&existing, Some(Path::new("/Users/u")), None);
+        assert_eq!(dirs[..2], [p("/opt/homebrew/bin"), p("/usr/local/bin")]);
+        assert_eq!(dirs[2..6], existing);
+        assert!(dirs.contains(&p("/Users/u/.local/bin")));
     }
 
     #[test]
@@ -235,9 +306,11 @@ mod tests {
     }
 
     #[test]
-    fn prepends_herdr_bin_dir_first() {
-        let dirs = augmented_path_dirs(&[], None, Some(Path::new("/opt/herdr/bin/herdr")));
-        assert_eq!(dirs.first(), Some(&p("/opt/herdr/bin")));
+    fn adds_herdr_bin_dir_after_the_inherited_path() {
+        let existing = [p("/usr/local/bin"), p("/opt/homebrew/bin"), p("/usr/bin")];
+        let dirs = augmented_path_dirs(&existing, None, Some(Path::new("/opt/herdr/bin/herdr")));
+        assert_eq!(dirs[..3], existing);
+        assert_eq!(dirs[3], p("/opt/herdr/bin"));
     }
 
     #[test]
