@@ -28,6 +28,9 @@ installer for this OS:
   ```
 
   Windows support is checked in CI only so far (a stand-in app); say so.
+- Windows with This computer = a WSL distro: the Windows line, then the
+  macOS/Linux line inside the distro (it puts the Linux program there and
+  leaves the app's mods, keys and layout alone).
 
 Tell the person first what it does:
 
@@ -242,8 +245,8 @@ The tree's keys (LazyVim's Snacks explorer defaults; `?` lists them):
     picker in a hidden core terminal, or `{"empty": "<why>"}`);
     `app-preview`; `app-current` (nvim's file); `app-nvim-check`;
     `app-install-nvim`; `app-mermaid --theme dark|light --out <png> --code
-    <text>` (one diagram, drawn by merman with the system fonts it measures
-    with, as a PNG at 2x on a transparent background, written beside as a
+    <text>` (one diagram, a bare name going into the preview's cache, drawn
+    by merman with the system fonts it measures with, as a PNG at 2x on a transparent background, written beside as a
     dot-file and renamed);
   - each takes `--ctx` (the focused space, tab, terminal), exits 3 with
     `{"nvim_missing": …}` when there's no usable Neovim, and ends within 30 s.

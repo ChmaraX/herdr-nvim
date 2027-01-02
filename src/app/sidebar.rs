@@ -451,6 +451,11 @@ pub fn aim_cmd() -> Result<()> {
 /// What `--stage` names its copies; an install sweeps what a preview left.
 pub(crate) const STAGE: &str = ".stage-";
 
+/// The preview's cache in the app home (`preview.js`).
+pub(crate) fn cache_dir() -> PathBuf {
+    super::launch_record::mod_dir(&super::env::home_from_env()).join(super::launch_record::CACHE)
+}
+
 /// `herdr-nvim app-preview --file <path> --ctx JSON` (the controller's
 /// Preview): the file rendered where the tab's nvim shows (`open_preview`).
 /// `app-preview --stage <path>` (the preview itself): a copy of a file the mod
@@ -461,8 +466,7 @@ pub(crate) const STAGE: &str = ".stage-";
 pub fn preview_cmd() -> Result<()> {
     let args: Vec<String> = crate::argv::args().skip(2).collect();
     if let Some(file) = cli::flag(&args, "--stage")? {
-        let cache = super::launch_record::mod_dir(&super::env::home_from_env())
-            .join(super::launch_record::CACHE);
+        let cache = cache_dir();
         std::fs::create_dir_all(&cache)?;
         let copy = cache.join(crate::osfs::unique(STAGE));
         std::fs::copy(file, &copy).with_context(|| format!("cannot read {file}"))?;

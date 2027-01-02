@@ -8,6 +8,9 @@
 //! mods/herdr-nvim/bin/herdr-nvim       the launcher
 //! ```
 //!
+//! Inside a WSL distro the same three are in the distro's own folder, for the
+//! Linux runtime (`install::guest`).
+//!
 //! One file, `main.js`, says which generation is live, for the app (the JS)
 //! and for the launcher (the runtime) alike, so one write switches both.
 
@@ -78,6 +81,17 @@ pub struct InstallRecord {
 impl InstallRecord {
     pub const FILE: &'static str = "install.json";
     pub const SCHEMA: u32 = 1;
+
+    /// This release's record.
+    pub fn new(home: &Path, app_bin: &Path, runtime: &Path) -> Self {
+        Self {
+            schema: Self::SCHEMA,
+            home: home.to_path_buf(),
+            app_bin: app_bin.to_path_buf(),
+            runtime: runtime.to_path_buf(),
+            by: format!("herdr-nvim {}", env!("CARGO_PKG_VERSION")),
+        }
+    }
 
     /// The record of the generation `mod_dir/main.js` points at.
     pub fn read_live(mod_dir: &Path) -> Result<Self, String> {

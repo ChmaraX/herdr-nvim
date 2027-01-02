@@ -72,6 +72,12 @@ Neovim up front. With options on Windows:
 `& ([scriptblock]::Create((irm …/install.ps1))) -App -InstallNvim`
 (`-Uninstall`, `-PanelWidth 340`, `-Tree nvim`).
 
+In the Windows app's WSL mode (Settings › Machines › This computer = a distro)
+herdr-nvim and nvim run in the distro. Install on Windows as above, then, with
+the app open, run the `install.sh … --app` line above inside the distro too.
+Run both again to upgrade. This mode is new and not yet tried on a real
+Windows machine.
+
 Options go after `--`:
 
 ```sh

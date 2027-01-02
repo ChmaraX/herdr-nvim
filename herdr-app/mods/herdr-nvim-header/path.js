@@ -9,14 +9,22 @@
 // compares names case aside (`key`); macOS and Linux compare them exactly,
 // as a volume there may be case-sensitive.
 
-import { appHome, window } from "herdr";
+import { appHome, settings, window } from "herdr";
 
-export const windows = () => window()?.platform === "windows";
+// The distro's name in the app's WSL mode (Windows, "This computer" = a
+// distro), else null. The app is on Windows then, but the person's files and
+// every program a mod runs are in the distro.
+export const wsl = () => settings()?.wsl ?? null;
+
+// Whether files and programs are Windows' own.
+export const windows = () => window()?.platform === "windows" && !wsl();
 
 // herdr-nvim's launcher, which the mods run, and other mods too:
 // `<appHome>/mods/herdr-nvim/bin/herdr-nvim open --tab <tab> <file>:<line>`.
-// On Windows it is the .exe, named in full.
+// On Windows it is the .exe, named in full. In WSL mode it is the distro's own
+// herdr-nvim, on its PATH (src/install/guest.rs).
 export function bin() {
+  if (wsl()) return "herdr-nvim";
   return windows() ? `${appHome()}\\mods\\herdr-nvim\\bin\\herdr-nvim.exe` : `${appHome()}/mods/herdr-nvim/bin/herdr-nvim`;
 }
 
@@ -96,8 +104,10 @@ export function namesFolder(name) {
   return /\/$/.test(slashes(name));
 }
 
-// `path` as the system's own programs take it (Explorer reads "/" as an option).
+// `path` as the system's own programs take it (Explorer reads "/" as an
+// option, and a distro's file by its share).
 export function native(path) {
+  if (wsl()) return `\\\\wsl.localhost\\${wsl()}${path.replace(/\//g, "\\")}`;
   return windows() ? path.replace(/\//g, "\\") : path;
 }
 

@@ -11,6 +11,7 @@ export const app = {
   ran: [],
   overlays: [],
   platform: "macos",
+  wsl: undefined, // the distro, in the app's WSL mode
   home: "/nonexistent-app-home",
   userHome: "/Users/me",
   // exec(cmd, args, opts) -> {code, stdout, stderr}; a check replaces it.
@@ -55,7 +56,7 @@ export const v_flex = () => ({});
 // builds a Tree but never draws it.
 export const TextView = {};
 export const image = () => ({});
-export const settings = {};
+export const settings = () => ({ wsl: app.wsl });
 export const Input = {};
 export const InputState = {};
 export const Scrollbar = {};

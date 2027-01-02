@@ -27,6 +27,7 @@ mod stdio_inherit;
 #[cfg(test)]
 mod test_support;
 mod winproc;
+mod wsl;
 
 /// The app's commands its mods wait on (`exec`, no timeout of its own): each
 /// ends within `deadline`, whatever it waits for, so a mod is never left
@@ -62,6 +63,7 @@ fn main() {
     // (e.g. GUI-started on macOS).
     // Must happen before anything spawns a child or a thread.
     path::augment_path();
+    wsl::share_app_home();
     // The app's launcher and terminals pass the app context in argv; from
     // here on it is env, for this process and its children. Before any
     // thread too.

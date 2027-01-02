@@ -12,13 +12,16 @@ use serde_json::Value;
 
 use crate::app::env::AppEnv;
 
-/// `home`: `--home`, else `$HERDR_APP_HOME`, else `~/.config/herdr-app`; it
-/// must exist. `app_bin`: `--app-bin`, else `$HERDR_APP_BIN`, else the first
-/// candidate (`candidates`) that answers `status` for that home.
+/// `home`: `--home`, else `$HERDR_APP_HOME`, else `~/.config/herdr-app` (in a
+/// WSL distro without one, the Windows app's: `wsl::app_home`); it must exist.
+/// `app_bin`: `--app-bin`, else `$HERDR_APP_BIN`, else the first candidate (`candidates`) that answers `status` for that home.
 pub fn locate(home: Option<&Path>, app_bin: Option<&Path>) -> Result<AppEnv> {
     let home = match home {
         Some(home) => home.to_path_buf(),
-        None => crate::app::env::home_from_env(),
+        None => Some(crate::app::env::home_from_env())
+            .filter(|home| home.is_dir())
+            .or_else(crate::wsl::app_home)
+            .unwrap_or_else(crate::app::env::home_from_env),
     };
     if !home.is_dir() {
         bail!("no Herdr app home at {}", home.display());

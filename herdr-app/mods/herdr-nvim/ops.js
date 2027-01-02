@@ -5,7 +5,7 @@
 
 import { exec, focused, notify, readTextFile, setShared, shared, window } from "herdr";
 import { nvim } from "./lib.js";
-import { bin, canonical, join, namesFolder, native, windows } from "./path.js";
+import { bin, canonical, join, namesFolder, native } from "./path.js";
 
 // The tab the tree works for: what `--ctx` takes. No terminal: herdr-nvim
 // finds where nvim would open from the tab (src/aim.rs).
@@ -97,6 +97,6 @@ export async function systemOpen(path) {
   const opener = OPENERS[window()?.platform] ?? OPENERS.macos;
   const r = await exec(opener, [native(path)]).catch((e) => ({ code: -1, stderr: String(e) }));
   // Explorer exits 1 when it did open the file: on Windows only a start
-  // that failed is an error.
-  if (windows() ? r.code === -1 : r.code !== 0) notify({ title: "Cannot open", body: r.stderr || path, level: "error" });
+  // that failed is an error (127: WSL's `env` found no explorer.exe).
+  if (opener === OPENERS.windows ? r.code === -1 || r.code === 127 : r.code !== 0) notify({ title: "Cannot open", body: r.stderr || path, level: "error" });
 }
